@@ -28,7 +28,6 @@ import secrets
 import socket
 import ssl
 import sys
-import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -165,7 +164,7 @@ def cmd_auth():
             pass
 
     server = http.server.HTTPServer(("127.0.0.1", port), Handler)
-    threading.Thread(target=server.handle_request, daemon=True).start()
+    server.timeout = 300                # long enough to read Google's warning
 
     url = AUTH_URL + "?" + urllib.parse.urlencode({
         "client_id": client_id,
@@ -181,7 +180,7 @@ def cmd_auth():
     print("Approve access in the browser window that just opened.")
     print("If it did not open, paste this into Chrome:\n\n  " + url + "\n")
     webbrowser.open(url)
-
+    server.handle_request()             # waits here for the approval
     server.server_close()
     if caught.get("state") != state:
         die("the redirect did not come back with the right state. try again")
