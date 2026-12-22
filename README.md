@@ -460,10 +460,15 @@ nothing else, and it only ever reads.
 
 | How | Notes |
 |---|---|
-| Safari or Firefox | Reads the cookie file directly. No password prompt. |
+| Safari or Firefox | Reads the cookie file directly. No password prompt. On a Mac, see the note below. |
 | Paste it yourself | Works on every computer and browser. The window shows you how, step by step. |
-| Chrome, Edge, Brave | Works on macOS but asks for your Keychain password every run. Chrome 127 and newer on Windows cannot be read at all. Use the browser extension there, or paste the cookie. |
+| Chrome, Edge, Brave | On a Mac, see the note below. It also asks for your Keychain password every run. Chrome 127 and newer on Windows cannot be read at all. Use the browser extension there, or paste the cookie. |
 | The browser extension | Nothing to sign in to. It uses the tab you already have open and never reads the cookie at all. |
+
+On a recent macOS, no app may read a browser's cookies until you allow it. Open
+System Settings, Privacy & Security, Full Disk Access, and turn on the app you
+run this from, such as Terminal. That lets the app read everything on your disk,
+so pasting the cookie or using the browser extension asks for less.
 
 ### On the command line
 
@@ -511,7 +516,7 @@ There is a **Check my setup** button in the window that does the same thing.
 |---|---|
 | Could not look up www.overleaf.com | This computer is offline, or a VPN is in the way. Nothing to do with your project. |
 | Overleaf refused the request | The session expired. Sign in again in your browser and re-run. |
-| Could not read Overleaf cookies | Use the browser extension, or the paste method above. This is the usual outcome on Windows with Chrome. |
+| Could not read Overleaf cookies | Use the browser extension, or the paste method above. This is the usual outcome on Windows with Chrome, and on a Mac without Full Disk Access. |
 | ⚠ text deleted, line approximate | The text the comment was on is no longer in the paper. The original words are shown with it. See [Comments that all land on one line](#comments-that-all-land-on-one-line). |
 | The window cannot open | Python's Tk toolkit is missing. The message tells you what to install for your system. |
 

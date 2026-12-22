@@ -41,7 +41,7 @@ All notable changes to this project are documented here.
   in it no longer hides the one in use.
 - **A Mac that refuses to share browser cookies says so.** It read as a
   database that could not be opened. The message now says which setting to
-  change.
+  change, and how to paste the cookie from the command line.
 - **`--pdf` reuses the last build instead of always compiling.** The first try
   asked for a route Overleaf does not have, so every export compiled, which is
   slower and uses compile time. It now asks Overleaf's build cache, and

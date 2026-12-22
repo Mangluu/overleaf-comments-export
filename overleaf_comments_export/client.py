@@ -170,6 +170,13 @@ def _why_unreadable(error: Exception) -> str:
     return f"could not read its cookies ({type(error).__name__}{': ' + first if first else ''})"
 
 
+# Read in the window and on the command line alike, so it has to serve both.
+_HOW_TO_PASTE = (
+    "In the window, choose \"I will paste it myself\" and press How? for the steps. "
+    "On the command line, use --cookie, with the steps at "
+    "https://github.com/Mangluu/overleaf-comments-export#pasting-the-cookie")
+
+
 def _cookie_read_failed(browser: str) -> str:
     """Why a browser's cookie store could not be read, and what to do instead.
 
@@ -187,18 +194,18 @@ def _cookie_read_failed(browser: str) -> str:
             "nothing can read them until you allow it. There are three ways "
             "round this, easiest first.",
             "",
-            "1. Paste the cookie instead. Choose \"I will paste it myself\" and "
-            "press How? for the steps. Nothing needs permission and it works "
-            "on every browser.",
+            "1. Paste the cookie instead. Nothing needs permission and it works "
+            f"on every browser. {_HOW_TO_PASTE}",
             "",
             "2. Use the browser extension, which reads the Overleaf tab you "
             "already have open and never touches the cookie:",
             "   https://github.com/Mangluu/overleaf-comments-export/tree/main/browser-extension",
             "",
-            "3. Grant Full Disk Access to this app. Open System Settings, go to "
-            "Privacy & Security, then Full Disk Access, press +, and choose "
-            f"this app. Then quit it and open it again. {browser.capitalize()} "
-            "must also be signed in to Overleaf.",
+            "3. Grant Full Disk Access to the app you run this from, which is "
+            "Terminal if you typed a command there. Open System Settings, go to "
+            "Privacy & Security, then Full Disk Access, press +, and choose it. "
+            f"Then quit it and open it again. {browser.capitalize()} must also be "
+            "signed in to Overleaf.",
         ]
     else:
         lines += [
@@ -206,9 +213,8 @@ def _cookie_read_failed(browser: str) -> str:
             "",
             "If it is, its cookie store cannot be read on this computer. That "
             "happens with Chrome 127 and newer on Windows, and with browsers "
-            "installed from Snap on Linux. Choose \"I will paste it myself\" "
-            "instead and press How? for the steps, or use the browser "
-            "extension, which needs no cookie at all.",
+            "installed from Snap on Linux. Use the browser extension, which "
+            f"needs no cookie at all, or paste the cookie. {_HOW_TO_PASTE}",
         ]
     return "\n".join(lines)
 

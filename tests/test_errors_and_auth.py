@@ -471,6 +471,8 @@ def test_the_cookie_failure_offers_a_route_that_needs_no_permission(monkeypatch)
     assert message.index("paste") < message.index("Full Disk Access", message.index("paste"))
     assert "extension" in message
     assert "Chrome" not in message, "do not blame Chrome to a Safari user"
+    # Someone at a prompt has no button to press, and "this app" is Terminal.
+    assert "--cookie" in message and "Terminal" in message
 
 
 def test_the_cookie_failure_reads_differently_off_macos(monkeypatch):
