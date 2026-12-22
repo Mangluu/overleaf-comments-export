@@ -1,10 +1,14 @@
 # Submission record
 
-## Update 6, ready to upload
+## Update 6, submitted for review
+
+Submitted on 22 December 2026.
 
 | | |
 |---|---|
 | extension version | 1.10.0 |
+| replaces | 1.9.0 |
+| commit | `f79375c4883a59c55460543415ae7f7515b0c26c` |
 | package | chrome-store/extension.zip |
 | package sha256 | `601397484f3b45e3c1fe6d75b54538f023f9fb5f8f47646bed2737799746c343` |
 | package size | 56K |
