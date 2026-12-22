@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-22
+
 ### Added
 - **Comments whose text was deleted go back where they were.** Paste a new
   version over a paper and Overleaf drops every comment on its last line with
