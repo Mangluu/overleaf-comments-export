@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from . import __version__
 from .anchors import build_line_starts, resolve_anchor
-from .history import CONTEXT as HISTORY_CONTEXT, Past, find_again, recover_anchors
+from .history import CONTEXT as HISTORY_CONTEXT, Past, locate_lost, mostly_there, recover_anchors
 from .annotate import ANNOTATE_STYLES, annotate_document
 from .client import OVERLEAF_BASE, OverleafClient, UserFacingError, base_url_for, parse_project_id
 from .filenames import place_docs
@@ -72,7 +72,7 @@ ProgressCallback = Callable[[str], None]
 CancelCheck = Callable[[], bool]
 
 
-class ExportCancelled(Exception):
+class ExportCancelled(BaseException):
     """The user asked for the export to stop.
 
     Not an error, and nothing is left behind. Every file is written into a
@@ -290,6 +290,25 @@ def _extract_context(
     )
 
 
+def _suggested_deletion(changes: list[dict], offset: int, past: Past | None) -> str:
+    """The commented words, when it is only suggested that they be deleted.
+
+    Overleaf empties such a comment just as it does when the text really goes,
+    but it has not moved: the pending deletion sits at the same offset, holding
+    the words. Without the history, everything it would delete stands for them.
+    """
+    for change in changes:
+        op = change.get("op") or {}
+        deleted = op.get("d")
+        if deleted and op.get("p") == offset:
+            if past is None:
+                return deleted
+            for quote in (past.original, past.last):
+                if quote and quote.text and quote.text in deleted:
+                    return quote.text
+    return ""
+
+
 def _deletion_context(doc: DocText, offset: int, deleted: str, line_no: int) -> SourceContext:
     """Context for a tracked deletion.
 
@@ -360,7 +379,7 @@ def _slug_reviewer(name: str) -> str:
 
 def _apply_document_order(client, project_id, doc_texts, doc_id_to_path,
                           root_doc_id, anchored, changes, progress,
-                          extra_texts=None) -> None:
+                          extra_texts=None) -> str | None:
     """Number floats and name sections across the whole document, not per file.
 
     Only the files carrying comments were downloaded, and that is not enough:
@@ -378,6 +397,8 @@ def _apply_document_order(client, project_id, doc_texts, doc_id_to_path,
 
     `extra_texts` is text already read, by path, for files with no comments
     in them, so they are not downloaded twice.
+
+    Returns the path of the root document, when it is known.
     """
     by_path = {d.pathname: d for d in doc_texts.values()}
     path_to_doc_id = {v: k for k, v in doc_id_to_path.items()}
@@ -413,13 +434,13 @@ def _apply_document_order(client, project_id, doc_texts, doc_id_to_path,
                     texts[path] = text
         root_path = pick_root_path(texts)
         if not root_path:
-            return
+            return None
 
     if root_path not in texts:
         text = read(root_path)
         if text is None:
             logger.warning("Could not read the root document %s", root_path)
-            return
+            return root_path
         texts[root_path] = text
 
     # Includes nest, so widen the set until nothing new is named.
@@ -439,7 +460,7 @@ def _apply_document_order(client, project_id, doc_texts, doc_id_to_path,
 
     joined, marks, missing = flatten(root_path, texts)
     if not joined:
-        return
+        return root_path
 
     if missing:
         progress(f"Could not read {len(missing)} included file(s), so figure and "
@@ -448,11 +469,11 @@ def _apply_document_order(client, project_id, doc_texts, doc_id_to_path,
         for doc in doc_texts.values():
             for f in doc.floats:
                 f.number = None
-        return
+        return root_path
 
     files_read = len({p for p, _, _ in marks})
     if files_read < 2:
-        return                          # one file: per-file numbering is right
+        return root_path                # one file: per-file numbering is right
 
     starts = build_line_starts(joined)
     floats = find_floats(joined, starts)
@@ -475,6 +496,7 @@ def _apply_document_order(client, project_id, doc_texts, doc_id_to_path,
 
     progress(f"Read {files_read} file(s) in document order, so sections and "
              f"figure numbers follow the whole paper.")
+    return root_path
 
 
 def _commit(stage: Path, out_dir: Path) -> int:
@@ -749,8 +771,6 @@ def run_export(
                     recovered = recover_anchors(
                         client.get_history(project_id), lost_ids,
                         lambda blob_hash: client.get_blob(project_id, blob_hash))
-                except ExportCancelled:
-                    raise
                 except Exception as e:
                     # Not in a shape this knows. The comments are still
                     # exported, marked as having lost their place.
@@ -770,18 +790,23 @@ def run_export(
                         continue
                     offset = int(op.get("p", 0))
                     anchored_text = op.get("c") or ""
-                    text_deleted = not anchored_text
-                    past = recovered.get(str(thread_id)) if text_deleted else None
-                    again = past and (find_again(doc.text, past.last)
-                                      or find_again(doc.text, past.original))
-                    if again:
-                        offset, anchored_text = again
+                    past = None if anchored_text else recovered.get(str(thread_id))
+                    suggested = "" if anchored_text else _suggested_deletion(changes_list, offset, past)
+                    text_deleted = not anchored_text and not suggested
+                    there = locate_lost(doc.text, past) if text_deleted else None
+                    if there:
+                        offset, anchored_text = there
                     resolved_offset, line, col, stale = resolve_anchor(doc, offset, anchored_text)
                     heading = nearest_heading(doc.headings, line)
                     context = _extract_context(doc, resolved_offset, anchored_text, line)
-                    if past and not again:
+                    if suggested:
+                        # Still in the paper until someone accepts the change,
+                        # and exactly where it always was.
+                        stale, anchored_text = False, suggested
+                        context = _deletion_context(doc, resolved_offset, suggested, line)
+                    elif past and not (there and mostly_there(there[1], past.original.text)):
                         # Its words and what was around them, as they were. What
-                        # surrounds it now is only wherever Overleaf dropped it.
+                        # is there now is something else, or a scrap of them.
                         was = past.original
                         anchored_text = was.text
                         context = SourceContext(
@@ -864,7 +889,7 @@ def run_export(
         # carries, since LaTeX counts straight through the whole document.
         # Counted per file the numbers restart, so a comment on Figure 2 was
         # reported as Figure 1.
-        _apply_document_order(
+        root_path = _apply_document_order(
             client, project_id, doc_texts, doc_id_to_path,
             metadata.get("rootDocId"), anchored, changes, progress,
             extra_texts=extra_texts)
@@ -1166,7 +1191,8 @@ def run_export(
             _stop_if_asked(should_cancel)
             progress("Fetching the PDF Overleaf built…")
             try:
-                pdf = client.download_compiled_pdf(project_id, metadata.get("rootDocId"))
+                pdf = client.download_compiled_pdf(
+                    project_id, metadata.get("rootDocId"), root_path)
             except UserFacingError:
                 raise
             except Exception as e:
@@ -1560,8 +1586,9 @@ rendered output where truncation is true.
   over, so Overleaf no longer has it. With `stale: false` the place was found
   again from the project's history and can be trusted. With `stale: true` the
   line, section and offset are only where Overleaf left the comment, so ignore
-  them. `anchored_text` and `context` then hold the original wording when the
-  history still had it. Look for the passage that replaced it.
+  them and look for the passage that replaced it. Either way `anchored_text` and
+  `context` hold the original wording, when the history had it, if that is not
+  what the paper says now.
 - Tracked changes (`T001`-prefixed) are not comment threads; they are
   insertions/deletions someone made with "Track Changes" enabled. Treat them
   as suggested edits to accept, reject, or modify.

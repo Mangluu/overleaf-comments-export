@@ -69,6 +69,7 @@ _PREAMBLE = {
 
 _DOCUMENTCLASS_RE = re.compile(r"^[^%\n]*\\documentclass", re.MULTILINE)
 _BEGIN_DOC_RE = re.compile(r"^[^%\n]*\\begin\{document\}", re.MULTILINE)
+_END_DOC_RE = re.compile(r"^[^%\n]*?(\\end\{document\})", re.MULTILINE)
 
 
 def to_ascii(text: str) -> str:
@@ -220,18 +221,21 @@ def safe_insertion_point(text: str, offset: int, anchored_text: str) -> int:
 
     Prefers just after the phrase the comment was attached to. Steps out of
     inline math, out of the middle of a command, off the end of a commented-out
-    line, and never lands in the preamble.
+    line, and never lands in the preamble, or after the document has ended,
+    which LaTeX does not read. That is where Overleaf leaves a comment whose
+    text was pasted over.
     """
+    m = _END_DOC_RE.search(text)
+    end = m.start(1) if m else len(text)
     pos = max(_body_start(text), min(offset, len(text)))
     if anchored_text and text[pos : pos + len(anchored_text)] == anchored_text:
         pos += len(anchored_text)
     if _in_math(text, pos):
         pos = _escape_math(text, pos)
     if _commented_out(text, pos):
-        _, end = _line_bounds(text, pos)
-        pos = end
+        _, pos = _line_bounds(text, pos)
     pos = _escape_control_word(text, pos)
-    return max(_body_start(text), pos)
+    return max(_body_start(text), min(pos, end))
 
 
 def inject_preamble(text: str, style: AnnotateStyle) -> tuple[str, bool]:

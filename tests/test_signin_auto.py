@@ -218,6 +218,18 @@ def test_auto_passes_over_a_browser_whose_session_has_expired(monkeypatch, pyove
     assert client.browser_used == "safari"
 
 
+@pytest.mark.parametrize("platform, explained", [("darwin", True), ("linux", False)])
+def test_a_mac_that_refuses_says_how_to_allow_it(monkeypatch, pyoverleaf, platform, explained):
+    """browser-cookie3 says "Unable to read database file", which tells nobody
+    that macOS refused, or that there is a switch for it."""
+    monkeypatch.setattr(sys, "platform", platform)
+    _fake_cookie_library(monkeypatch, {"chrome": RuntimeError("Unable to read database file")})
+    with pytest.raises(UserFacingError) as caught:
+        OverleafClient().connect(browser="auto")
+    assert ("Full Disk Access" in str(caught.value)) is explained
+    assert ("chrome: no permission to read its cookies" in str(caught.value)) is explained
+
+
 def test_only_expired_sessions_are_reported_as_expired(monkeypatch, pyoverleaf, live_sessions):
     _fake_cookie_library(monkeypatch, {"firefox": _jar(SESSION, "a_stale_marker")})
     live_sessions["a_stale_marker"] = False
@@ -284,6 +296,26 @@ def test_firefox_is_found_where_newer_linux_installs_keep_it(monkeypatch, tmp_pa
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     _firefox_profile_signed_in(tmp_path, root=tmp_path / where)
+
+    client = OverleafClient()
+    client.connect(browser="firefox")
+    assert {c.name: c.value for c in client.session.cookies}[SESSION] == "s%3Areal-looking-session"
+
+
+def test_an_old_firefox_profile_does_not_hide_the_one_in_use(monkeypatch, tmp_path, pyoverleaf):
+    """Ubuntu's own Firefox opened once, and the Flatpak one used since."""
+    pytest.importorskip("browser_cookie3")
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    _firefox_profile_signed_in(tmp_path)
+    for old in tmp_path.rglob("cookies.sqlite"):
+        db = sqlite3.connect(old)
+        db.execute("delete from moz_cookies")
+        db.commit()
+        db.close()
+    _firefox_profile_signed_in(tmp_path, root=tmp_path / ".var/app/org.mozilla.firefox/.mozilla/firefox")
 
     client = OverleafClient()
     client.connect(browser="firefox")

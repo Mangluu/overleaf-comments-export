@@ -199,8 +199,8 @@ def render_markdown(
     if found_count:
         out.append(
             f"- **Place found again:** {found_count}. Overleaf had lost the text these "
-            "comments were on. The project history still had it, and it is still in "
-            "the paper, so they are back on the right line."
+            "comments were on. The project history still had it, so they are back on "
+            "the right line."
         )
     if moved_count:
         out.append(

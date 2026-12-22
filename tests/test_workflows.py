@@ -8,6 +8,7 @@ and it is a one-line check to prevent.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -79,3 +80,13 @@ def test_the_mac_app_installs_everything_the_window_offers():
     launcher = (ROOT / "packaging" / "launcher.sh").read_text(encoding="utf-8")
     installs = [line for line in launcher.splitlines() if "pip install" in line and "-e" in line]
     assert installs and all("[all]" in line for line in installs), installs
+
+
+def test_the_launcher_notices_anything_the_window_offers_is_missing():
+    """It reinstalls only when one of these will not import, so an app set up
+    before the spreadsheet existed was never given what writes it."""
+    launcher = (ROOT / "packaging" / "launcher.sh").read_text(encoding="utf-8")
+    needed = re.search(r'NEEDED="import (.+)"', launcher).group(1).split(", ")
+    everything = re.search(r"\nall = \[(.+?)\]", (ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.S).group(1)
+    for package in re.findall(r'"([\w-]+)', everything):
+        assert package.replace("-", "_") in needed, package

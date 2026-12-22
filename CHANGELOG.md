@@ -8,10 +8,12 @@ All notable changes to this project are documented here.
 - **Comments whose text was deleted go back where they were.** Paste a new
   version over a paper and Overleaf drops every comment on its last line with
   no text. The export now replays the project's history to find what each one
-  was on, and puts it back on its real line if those words are still in the
-  paper. If they are not, it shows the original words and what was around them.
-  On one real paper with 76 such comments it got the words back for all 76 and
-  the place back for 38. It is only asked for when a comment has lost its text.
+  was on, and puts it back on its real line if those words, or what was left of
+  them, are still in the paper. If they are not, it shows the original words
+  and what was around them. On one real paper with 76 such comments it got the
+  words back for all 76 and the place back for 38. The same rule put 67 of the
+  69 comments whose place was known on the right line, and none on a wrong one.
+  The history is only asked for when a comment has lost its text.
 - `text_deleted` on each comment in `comments.json`, and a `Place` column in
   the spreadsheet that says when a line is approximate.
 
@@ -20,6 +22,14 @@ All notable changes to this project are documented here.
   marking them, on the belief that Overleaf lets a comment sit on a bare
   position. It does not. No text always means the text was deleted, so a paper
   with every comment piled on one line was exported without a word about it.
+- **A comment on text someone only suggested deleting keeps its place.**
+  Overleaf empties it as if the text had gone, but it has not moved.
+- **Stop works while the PDF is being fetched.** The export took it for a PDF
+  that could not be had, carried on, and replaced the files in the folder.
+- **Notes are never written after `\end{document}`**, where LaTeX does not read
+  them. Comments whose text was pasted over all landed there.
+- **The extension counts a byte order mark, as Overleaf does.** Every position
+  in a file that starts with one was off by one.
 - **`--browser auto` passes over a browser whose saved session has expired.**
   Firefox is tried first, so a session left there months ago won over the
   browser actually in use, and the export failed as signed out. Auto now asks
@@ -27,11 +37,16 @@ All notable changes to this project are documented here.
 - **Firefox is found where newer Linux systems keep it.** Firefox 147, January
   2026, puts new profiles in `~/.config/mozilla/firefox`, and the Flatpak build
   lives under `~/.var/app`. browser-cookie3 looks in neither, so Firefox read
-  as not installed while signed in.
+  as not installed while signed in. An older profile with no Overleaf session
+  in it no longer hides the one in use.
+- **A Mac that refuses to share browser cookies says so.** It read as a
+  database that could not be opened. The message now says which setting to
+  change.
 - **`--pdf` reuses the last build instead of always compiling.** The first try
   asked for a route Overleaf does not have, so every export compiled, which is
   slower and uses compile time. It now asks Overleaf's build cache, and
-  compiles only when there is no cached build.
+  compiles only when there is no cached build, or when that build is a draft,
+  is of another file, or cannot be downloaded.
 - **A share link is explained, not reported as a bug.** A link from a
   co-author's Share button printed a traceback asking for a bug report. It now
   says to open the link and copy the project's own address.
@@ -45,7 +60,9 @@ All notable changes to this project are documented here.
 - **Every install instruction includes the spreadsheet.** The Mac app's
   launcher, its setup notes, the README, the store listing and the doctor's
   update advice said `[gui,pdf]`, which leaves out what writes `comments.xlsx`.
-  They now say `[all]`.
+  They now say `[all]`. The Mac app also adds it to a copy set up before.
+- **The Mac app shows its error messages.** Any with quotes in it, such as the
+  one for packages that would not install, never appeared.
 
 ## [0.22.4] — 2026-11-09
 

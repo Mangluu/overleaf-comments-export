@@ -206,7 +206,9 @@ def test_the_last_build_is_used_when_there_is_one(monkeypatch):
     def handler(method, url, **kw):
         seen.append((method, url))
         if url.endswith(CACHED):
-            r = _Resp(payload={"fromCache": True, "status": "success", "outputFiles": [{
+            r = _Resp(payload={"fromCache": True, "status": "success",
+                               "options": {"draft": False, "rootResourcePath": "main.tex"},
+                               "outputFiles": [{
                 "path": "output.pdf",
                 "url": "/project/abc/user/u1/build/e1-b1/output/output.pdf",
                 "downloadURL": "/download/project/abc/build/e1-b1/output/cached/output.pdf"}]})
@@ -217,7 +219,7 @@ def test_the_last_build_is_used_when_there_is_one(monkeypatch):
         raise AssertionError(f"should not have been called: {url}")
 
     c = _client(monkeypatch, handler)
-    assert c.download_compiled_pdf("abc") == b"%PDF-1.7 body"
+    assert c.download_compiled_pdf("abc", root_path="main.tex") == b"%PDF-1.7 body"
     assert not any("compile" in u for _, u in seen), "asked for a needless compile"
 
 
@@ -231,6 +233,49 @@ def test_the_pdf_routes_are_ones_overleaf_has():
     assert "/output/output.pdf\"" not in source and "output/output.pdf'" not in source
     assert "/output/cached/output.overleaf.json" in source
     assert "/compile" in source
+
+
+@pytest.mark.parametrize("options, download", [
+    ({"draft": True, "rootResourcePath": "main.tex"}, b"%PDF-1.7 draft"),
+    ({"draft": False, "rootResourcePath": "supplement.tex"}, b"%PDF-1.7 supplement"),
+    ({"draft": False, "rootResourcePath": "main.tex"}, None),        # breaks off part-way
+    ({"draft": False, "rootResourcePath": "main.tex"}, b"<html>gone</html>"),
+], ids=["a draft", "another file", "a download that fails", "not a pdf"])
+def test_a_last_build_that_will_not_do_is_compiled_instead(monkeypatch, options, download):
+    import requests
+
+    def handler(method, url, **kw):
+        if url.endswith(CACHED):
+            r = _Resp(payload={"status": "success", "options": options, "outputFiles": [
+                {"path": "output.pdf", "downloadURL": "/download/cached/output.pdf"}]})
+            r.headers = {"Content-Type": "application/json"}
+            return r
+        if url.endswith("/download/cached/output.pdf"):
+            if download is None:
+                raise requests.exceptions.ChunkedEncodingError("broke off")
+            return _Resp(content=download)
+        if url.endswith("/project/abc"):
+            return _Resp(content=b'<meta name="ol-csrfToken" content="tok">')
+        if url.endswith("/compile"):
+            return _Resp(payload={"status": "success", "outputFiles": [
+                {"path": "output.pdf", "url": "/project/abc/build/1/output/output.pdf"}]})
+        return _Resp(content=b"%PDF-1.7 the paper")
+
+    c = _client(monkeypatch, handler)
+    assert c.download_compiled_pdf("abc", root_path="main.tex") == b"%PDF-1.7 the paper"
+
+
+def test_a_download_address_cannot_name_another_host(monkeypatch):
+    asked = []
+
+    def handler(method, url, **kw):
+        asked.append(url)
+        return _Resp(content=b"%PDF-1.7 elsewhere")
+
+    for address in ("@other.example/x.pdf", ".other.example/x.pdf", "https://other.example/x.pdf"):
+        _client(monkeypatch, handler)._pdf_from({"outputFiles": [
+            {"path": "output.pdf", "downloadURL": address, "url": "/build/output.pdf"}]})
+    assert all(url.startswith("https://www.overleaf.com/") for url in asked), asked
 
 
 def test_a_compile_is_requested_when_there_is_no_build(monkeypatch):

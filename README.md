@@ -202,8 +202,8 @@ moves the comment to the nearest spot left. After a paste over the whole paper
 that is the last line, for every comment in it.
 
 The project's history still knows what each comment was on, so the export looks
-there. If the words are still in the paper, the comment goes back to its real
-line. If they are gone, the export shows the original words, marks the line as
+there. If the words, or what was left of them, are still in the paper, the
+comment goes back to its real line. If they are gone, the export shows the original words, marks the line as
 approximate, and says at the top how many comments this happened to. It never
 guesses. Words that appear twice, with nothing to tell the two apart, are
 marked approximate too.

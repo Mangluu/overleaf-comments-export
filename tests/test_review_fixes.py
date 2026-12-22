@@ -129,6 +129,17 @@ def test_whats_new_cannot_report_a_filtered_thread(tmp_path, two_reviewers,
 
 # --- cancellation says what is actually in the folder ----------------------
 
+def test_stop_while_the_pdf_is_fetched_stops(tmp_path, two_reviewers, monkeypatch):
+    """It was caught by the "no PDF" handler, so the export carried on and
+    replaced the files it had been told not to touch."""
+    def stopped(self, *args):
+        raise export_mod.ExportCancelled()
+    monkeypatch.setattr(TwoReviewers, "download_compiled_pdf", stopped, raising=False)
+    with pytest.raises(export_mod.ExportCancelled):
+        export_mod.run_export(project_url=URL, out_dir=tmp_path, annotated_pdf=True)
+    assert _delivered(tmp_path) == []
+
+
 def test_stopping_before_any_write_leaves_an_empty_folder(tmp_path, two_reviewers):
     with pytest.raises(export_mod.ExportCancelled):
         export_mod.run_export(project_url=URL, out_dir=tmp_path,

@@ -43,9 +43,13 @@ fi
     echo "[$(ts)] APP_HOME=$APP_HOME"
 } >>"$LOG_FILE"
 
+# The text is handed over as an argument. Pasted into the script, the quotes in
+# it ended the string early, and the alert never appeared.
 show_alert() {
-    /usr/bin/osascript <<EOF >/dev/null 2>&1
-display dialog "$1" buttons {"OK"} default button "OK" with icon stop with title "Overleaf Comments Export"
+    /usr/bin/osascript - "$1" <<'EOF' >/dev/null 2>&1
+on run argv
+    display dialog (item 1 of argv) buttons {"OK"} default button "OK" with icon stop with title "Overleaf Comments Export"
+end run
 EOF
 }
 
@@ -62,7 +66,7 @@ fi
 
 # Verify all required dependencies are importable. If anything is missing,
 # self-heal by reinstalling editable from the package source.
-NEEDED="import browser_cookie3, pyoverleaf, requests, tkinter, pymupdf, overleaf_comments_export"
+NEEDED="import browser_cookie3, pyoverleaf, requests, tkinter, pymupdf, openpyxl, sv_ttk, overleaf_comments_export"
 if ! /usr/bin/arch -"$NATIVE_ARCH" "$VENV_PYTHON" -c "$NEEDED" >>"$LOG_FILE" 2>&1; then
     echo "[$(ts)] dependency check failed; attempting reinstall..." >>"$LOG_FILE"
     /usr/bin/arch -"$NATIVE_ARCH" "$VENV_PYTHON" -m pip install --quiet --upgrade pip >>"$LOG_FILE" 2>&1 || true

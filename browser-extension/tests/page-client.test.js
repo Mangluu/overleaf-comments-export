@@ -447,3 +447,29 @@ test("a paper whose comments all have their text never asks for its history", as
   assert.equal((await collect({ formats: { json: true } })).ok, true);
   assert.equal(requests.some((url) => url.includes("/changes")), false);
 });
+
+test("a byte order mark is counted, as Overleaf counts it", async () => {
+  // response.text() drops it, and every position in the file is then off by one.
+  const mark = "\uFEFF";
+  const { collect } = todaysOverleaf({
+    docs: [{ id: MAIN, path: "main.tex", text: mark + AFTER, comments: [{ thread: "kept", on: "" }, { thread: "gone", on: "Accuracy" }] }],
+    threads: pastedOver.threads,
+    history: { blob: mark + BEFORE, changes: [
+      { operations: [{ pathname: "main.tex", file: { hash: "old" } }] },
+      { operations: [{ pathname: "main.tex", commentId: "kept", ranges: [{ pos: BEFORE.indexOf("Touch input") + 1, length: 11 }] }] },
+      { operations: [{ pathname: "main.tex", textOperation: [-BEFORE.length - 1, mark + AFTER] }] },
+    ] },
+  });
+  const result = await collect({ formats: { json: true, markdown: false } });
+  const { comments } = JSON.parse(output(result, "comments.json"));
+  const kept = comments.find((c) => c.thread_id === "kept");
+  assert.deepEqual([kept.anchored_text, kept.line, kept.offset], ["Touch input", 3, (mark + AFTER).indexOf("Touch input")]);
+  assert.equal(comments.find((c) => c.thread_id === "gone").offset, (mark + AFTER).indexOf("Accuracy"));
+});
+
+test("a comment with no words and no place is not shown on somebody else's text", async () => {
+  const { collect } = todaysOverleaf(pastedOver);
+  const markdown = (await collect({ formats: { markdown: true } })).outputs[0].content;
+  assert.match(markdown, /text deleted, line approximate/);
+  assert.doesNotMatch(markdown, /▸/);
+});

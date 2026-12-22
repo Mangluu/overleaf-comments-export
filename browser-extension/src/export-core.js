@@ -355,51 +355,95 @@
       }
       for (const operation of file.queue.splice(0)) applyEdit(file, operation);
     }
-    // Whatever is wrong with one file costs that file and no other.
-    async function attempt(path, work) {
+    // Note what is left of each comment, before the file goes. Whatever is
+    // wrong with one file costs that file and no other.
+    async function settle(file) {
+      if (!file?.comments.size) return;
       try {
-        await work();
+        await catchUp(file);
       } catch {
-        files.delete(path);
+        return;
       }
+      for (const [id, range] of file.comments) if (alive(file, range)) past[id].last = quote(file, range);
     }
 
     for (const change of changes) {
       for (const op of change?.operations || []) {
         const file = files.get(op.pathname);
         if (op.file) {
+          await settle(file);               // restored, or uploaded over
           files.set(op.pathname, { raw: op.file, queue: [], comments: new Map() });
         } else if (typeof op.newPathname === "string") {
           files.delete(op.pathname);
-          if (op.newPathname && file) files.set(op.newPathname, file);
+          if (op.newPathname && file) {
+            await settle(files.get(op.newPathname));
+            files.set(op.newPathname, file);
+          } else await settle(file);
         } else if (file && op.textOperation) {
           file.queue.push(op.textOperation);
-        } else if (file && op.ranges?.length && wanted.has(op.commentId) && !past[op.commentId]) {
-          await attempt(op.pathname, async () => {
+        } else if (file && op.ranges?.length && wanted.has(op.commentId)) {
+          try {
             await catchUp(file);
+            const id = op.commentId;
             const tail = op.ranges[op.ranges.length - 1];
             const range = { start: op.ranges[0].pos, end: tail.pos + tail.length };
-            past[op.commentId] = { original: quote(file, range), last: null };
-            file.comments.set(op.commentId, range);
-          });
+            // Added again, under the same id, when its text is cut and pasted
+            // somewhere else or a deletion is undone. It is wherever it was
+            // put last, but what the reviewer selected is what it was put on
+            // first.
+            past[id] = past[id] || { original: quote(file, range), last: null };
+            for (const other of files.values()) other.comments.delete(id);
+            file.comments.set(id, range);
+          } catch {
+            files.delete(op.pathname);
+          }
         }
       }
     }
-    for (const [path, file] of [...files]) {
-      if (!file.comments.size) continue;
-      await attempt(path, async () => {
-        await catchUp(file);
-        for (const [id, range] of file.comments) if (alive(file, range)) past[id].last = quote(file, range);
-      });
-    }
+    for (const file of files.values()) await settle(file);
     return past;
+  }
+
+  // Enough of what the reviewer selected to stand for it. A letter or two left
+  // over from a rewritten word marks the place, but quotes nothing.
+  function mostlyThere(words, original) {
+    return 2 * words.trim().length >= original.trim().length;
+  }
+
+  // Where the comment belongs in today's text, and the words found there. What
+  // the history has left of it first, because its surroundings are the recent
+  // ones. A scrap of it is only better than nothing.
+  function locateLost(text, past) {
+    if (!past) return null;
+    const { last, original } = past;
+    const whole = last && mostlyThere(last.text, original.text) ? last : null;
+    return findAgain(text, whole) || findAgain(text, original) || findAgain(text, last);
+  }
+
+  // The commented words, when it is only suggested that they be deleted.
+  // Overleaf empties such a comment just as it does when the text really goes,
+  // but it has not moved: the pending deletion sits at the same offset, holding
+  // the words. Without the history, everything it would delete stands for them.
+  function suggestedDeletion(changes, offset, past) {
+    for (const change of changes || []) {
+      const { d: deleted, p } = change?.op || {};
+      if (!deleted || p !== offset) continue;
+      if (!past) return deleted;
+      const words = [past.original, past.last].find((q) => q?.text && deleted.includes(q.text));
+      if (words) return words.text;
+    }
+    return "";
   }
 
   // Where the words are in today's text, or null when that is not certain.
   //
-  // Checked on a real paper against 69 comments whose place was known: 57
-  // found, none wrong, 12 left alone. A wrong line is worse than none, so
-  // words found twice need surroundings that clearly pick one of the two.
+  // A wrong line is worse than none. Words found once still need something
+  // around them to match, because the copy that is left may not be the one that
+  // was commented on, and more of it the shorter they are. Words found twice
+  // need surroundings that clearly pick one of the two.
+  //
+  // On a real paper with 69 comments whose place was known, 67 were put on the
+  // right line, 2 were left alone, and none went to a wrong one.
   function findAgain(text, quote) {
     const words = quote?.text || "";
     if (!words.trim()) return null;
@@ -415,9 +459,8 @@
       else if (score > secondScore) secondScore = score;
     }
     if (best === null) return null;
-    const sure = secondScore === -1
-      ? bestScore >= 20 || words.trim().length >= 40
-      : bestScore >= 80 && bestScore >= 2 * secondScore;
+    const enough = secondScore === -1 && words.trim().length >= 10 ? 20 : 80;
+    const sure = bestScore >= enough && bestScore >= 2 * secondScore;
     return sure ? { offset: best, text: words } : null;
   }
 
@@ -937,7 +980,7 @@
       foundAgain: "已从项目历史中找回位置",
       rewritten: "原文已改写",
       lostNote: "**⚠ 位置丢失：** {count}。这些评论所标注的原文已被删除或被粘贴的内容覆盖，因此 Overleaf 把它们移到了剩下的最近位置，往往是最后一行。它们的行号仅供参考。如果 Overleaf 的历史中仍有原文，会显示在评论旁。",
-      foundNote: "**已找回位置：** {count}。Overleaf 已丢失这些评论所标注的原文，但项目历史中仍有记录，并且论文中仍有这段文字，因此已放回正确的行。",
+      foundNote: "**已找回位置：** {count}。Overleaf 已丢失这些评论所标注的原文，但项目历史中仍有记录，因此已放回正确的行。",
     },
     en: {
       title: "Overleaf comments — {title}",
@@ -971,7 +1014,7 @@
       foundAgain: "place found again from the project history",
       rewritten: "text since rewritten",
       lostNote: "**⚠ Place lost:** {count}. The text these comments were on has been deleted or pasted over, so Overleaf moved them to the nearest spot left, often the last line. Their line numbers are approximate. Where Overleaf's history still has the original text, it is shown with the comment.",
-      foundNote: "**Place found again:** {count}. Overleaf had lost the text these comments were on. The project history still had it, and it is still in the paper, so they are back on the right line.",
+      foundNote: "**Place found again:** {count}. Overleaf had lost the text these comments were on. The project history still had it, so they are back on the right line.",
     },
   };
 
@@ -1050,7 +1093,9 @@
         const replyLabel = payload.report_language === "zh"
           ? reportText(payload, "reply", { count: replies })
           : reportText(payload, "reply", { count: replies, label: replies === 1 ? "reply" : "replies" });
-        lines.push(`**${reportText(payload, "line", { line: comment.line })}**`, "", inlineContext(comment.context, quote), "");
+        lines.push(`**${reportText(payload, "line", { line: comment.line })}**`, "");
+        // With no words and no place, what sits there now is somebody else's.
+        if (quote || !(comment.text_deleted && comment.stale)) lines.push(inlineContext(comment.context, quote), "");
         lines.push(
           `**${comment.short_id}** _${status}${replies ? ` · ${replyLabel}` : ""}${stale}_ — “${quote}”`,
           `- ${reportText(payload, "commentedAt", { time: displayTimestamp(comment.created_at) })}`
@@ -1162,8 +1207,9 @@ with \`truncated_before\`/\`truncated_after\` flags.
   over, so Overleaf no longer has it. With \`stale: false\` the place was found
   again from the project's history and can be trusted. With \`stale: true\` the
   line, section and offset are only where Overleaf left the comment, so ignore
-  them. \`anchored_text\` and \`context\` then hold the original wording when the
-  history still had it. Look for the passage that replaced it.
+  them and look for the passage that replaced it. Either way \`anchored_text\` and
+  \`context\` hold the original wording, when the history had it, if that is not
+  what the paper says now.
 - Tracked changes (\`T001\`-prefixed) are not comment threads; they are
   insertions and deletions someone made with Track Changes enabled. Treat them
   as suggested edits to accept, reject, or modify.
@@ -1384,6 +1430,7 @@ Project ID for reference: \`${payload.project.id}\`.
         short_id: c.short_id, thread_id: c.thread_id, pathname: c.pathname,
         line: c.line, nearest_heading: c.nearest_heading,
         enclosing_float: c.enclosing_float, anchored_text: c.anchored_text,
+        stale: c.stale, text_deleted: c.text_deleted,
       })),
       tracked_changes: (payload.tracked_changes || []).map((ch) => ({
         id: ch.id, short_id: ch.short_id, kind: ch.kind, content: ch.content,
@@ -1416,6 +1463,7 @@ Project ID for reference: \`${payload.project.id}\`.
 
   function whereIs(anchor) {
     if (!anchor) return "not anchored to any text";
+    if (anchor.text_deleted && anchor.stale) return `${anchor.pathname || "?"}, text since deleted`;
     const bits = [anchor.pathname || "?"];
     if (anchor.line) bits.push(`line ${anchor.line}`);
     const fl = anchor.enclosing_float;
@@ -1706,15 +1754,23 @@ Project ID for reference: \`${payload.project.id}\`.
         const threadId = operation.t || rawComment?.t;
         if (!threadId) continue;
         let anchoredText = String(operation.c || "");
-        const textDeleted = !anchoredText;
-        const past = textDeleted ? recovered[threadId] : null;
-        const again = findAgain(text, past?.last) || findAgain(text, past?.original);
-        if (again) anchoredText = again.text;
-        const resolved = resolveAnchor(text, lineStarts, again ? again.offset : Number(operation.p) || 0, anchoredText);
+        const offset = Number(operation.p) || 0;
+        const past = anchoredText ? null : recovered[threadId];
+        const suggested = anchoredText ? "" : suggestedDeletion(entry.changes, offset, past);
+        const textDeleted = !anchoredText && !suggested;
+        const there = textDeleted ? locateLost(text, past) : null;
+        if (there) anchoredText = there.text;
+        const resolved = resolveAnchor(text, lineStarts, there ? there.offset : offset, anchoredText);
         let context = extractContext(text, resolved.offset, anchoredText, resolved.line);
-        if (past && !again) {
-          // Its words and what was around them, as they were. What surrounds
-          // it now is only wherever Overleaf dropped it.
+        if (suggested) {
+          // Still in the paper until someone accepts the change, and exactly
+          // where it always was.
+          resolved.stale = false;
+          anchoredText = suggested;
+          context = deletionContext(text, resolved.offset, suggested, resolved.line);
+        } else if (past && !(there && mostlyThere(there.text, past.original.text))) {
+          // Its words and what was around them, as they were. What is there
+          // now is something else, or a scrap of them.
           const { original } = past;
           anchoredText = original.text;
           context = {
@@ -1980,6 +2036,8 @@ Project ID for reference: \`${payload.project.id}\`.
     resolveAnchor,
     recoverAnchors,
     findAgain,
+    locateLost,
+    suggestedDeletion,
     toMilliseconds,
     fileNameFromDisposition,
     placeDocs,

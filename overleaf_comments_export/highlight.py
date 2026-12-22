@@ -304,7 +304,7 @@ def summary(placements: Sequence[Placement], threads: dict[str, Thread]) -> str:
             for reply in ordered[1:]:
                 rname = reply.user_name or reply.user_email or "reply"
                 body += f" \\emph{{Reply, {latex_escape(rname)}:}} {latex_escape(reply.content or '')}"
-        where = latex_escape(c.nearest_heading or "")
+        where = "text since deleted" if c.place_lost else latex_escape(c.nearest_heading or "")
         quote = latex_escape((c.anchored_text or "").strip()[:120])
         note = "" if p.highlighted else f" \\textbf{{Not highlighted:}} {latex_escape(p.reason)}."
         state = " \\textbf{Resolved.}" if (t and t.resolved) else ""

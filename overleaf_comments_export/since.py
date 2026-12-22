@@ -133,6 +133,8 @@ def _where(anchor: dict[str, Any] | None) -> str:
     """A place a person can navigate to, said the way the Markdown says it."""
     if not anchor:
         return "not anchored to any text"
+    if anchor.get("text_deleted") and anchor.get("stale"):
+        return f"{anchor.get('pathname') or '?'}, text since deleted"
     bits = [anchor.get("pathname") or "?"]
     if anchor.get("line"):
         bits.append(f"line {anchor['line']}")

@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from overleaf_comments_export import export as export_mod
-from overleaf_comments_export.history import Quote, find_again, recover_anchors
+from overleaf_comments_export.history import Past, Quote, find_again, locate_lost, recover_anchors
 from tests.test_export_wiring import FakeClient
 
 CORE = Path(__file__).parent.parent / "browser-extension" / "src" / "export-core.js"
@@ -84,6 +84,10 @@ def test_words_found_twice_are_not_guessed_at():
     assert find_again(twice, Quote("same words", "the ", " here. ")) is None
     # Once, but so short and so out of place that it could be anything.
     assert find_again("a fast car", Quote("fast", "Touch input is ", " and people")) is None
+    # Once, and long, but nothing around it matches. The copy that is left is
+    # in the conclusion, and the comment was on the one in the abstract.
+    sentence = "Haptic feedback made people faster and more accurate in all tasks."
+    assert find_again(f"So. {sentence} The end.", Quote(sentence, "We show that. ", " Our work")) is None
     # Twice, and only one of them is where it was.
     before, after = "A" * 60, "B" * 60
     text = f"some words, {before}some words{after}"
@@ -91,6 +95,15 @@ def test_words_found_twice_are_not_guessed_at():
     # Twice, and either could be it.
     text = f"{before}some words{after}{before[5:]}some words{after}"
     assert find_again(text, Quote("some words", before, after)) is None
+
+
+def test_where_it_was_last_counts_for_more_than_where_it_was_first():
+    """Moved to the discussion, and somebody reused the sentence where it had
+    been. Both copies are certain. The comment went with the first."""
+    here, there = ("a" * 60, "b" * 60), ("c" * 60, "d" * 60)
+    text = f"{here[0]}the words{here[1]}{there[0]}the words, moved{there[1]}"
+    past = Past(Quote("the words", *here), Quote("the words, moved", *there))
+    assert locate_lost(text, past) == (text.index("the words, moved"), "the words, moved")
 
 
 HARD = {
@@ -113,6 +126,20 @@ HARD = {
         {"operations": [{"pathname": "main.tex", "file": {"hash": "gone"}}]}, _add("c", "fast")],
     "an edit that does not fit the file": [CREATED, _edit(5, "x"), _add("c", "fast")],
     "nothing at all": [],
+    "cut and pasted somewhere else": [
+        CREATED, _add("c", "to us"),
+        _edit(OLD.index(" to us"), -6, 2),
+        _edit(OLD.index("fast"), {"i": "to us", "commentIds": ["c"]}, len(OLD) - 6 - OLD.index("fast")),
+        {"operations": [{"pathname": "main.tex", "commentId": "c",
+                         "ranges": [{"pos": OLD.index("fast"), "length": 5}]}]}],
+    "trimmed, and then the file was restored": [
+        CREATED, _add("c", "fast and people"),
+        _edit(OLD.index(" and people"), -11, len(OLD) - OLD.index(" and people") - 11),
+        {"operations": [{"pathname": "main.tex", "file": {"content": "Something else."}}]}],
+    "trimmed, and then the file was deleted": [
+        CREATED, _add("c", "fast and people"),
+        _edit(OLD.index(" and people"), -11, len(OLD) - OLD.index(" and people") - 11),
+        {"operations": [{"pathname": "main.tex", "newPathname": ""}]}],
 }
 
 
@@ -123,6 +150,10 @@ def test_the_awkward_histories():
     assert got["deleted letter by letter"]["last"]["text"] == "f"
     assert got["a renamed file"]["original"]["text"] == "fast"
     assert got["an undo that brings the words back"]["last"]["text"] == "fast"
+    moved = got["cut and pasted somewhere else"]
+    assert moved["original"]["before"].endswith("surprising ") and moved["last"]["before"].endswith("input is ")
+    assert got["trimmed, and then the file was restored"]["last"]["text"] == "fast"
+    assert got["trimmed, and then the file was deleted"]["last"]["text"] == "fast"
     for name in ("a file the history no longer has", "an edit that does not fit the file", "nothing at all"):
         assert got[name] is None, name
 
@@ -140,16 +171,25 @@ def _random_history(rng: random.Random):
         return "".join(c for c, hidden, ids in doc if cid in ids and not hidden)
 
     for step in range(rng.randint(1, 14)):
+        if expected and rng.random() < 0.05:            # an old version restored
+            for cid in expected:
+                expected[cid]["last"] = seen(cid) or expected[cid]["last"]
+            fresh = "".join(rng.choice(letters) for _ in range(rng.randint(1, 40)))
+            doc = [[c, False, set()] for c in fresh]
+            changes.append({"operations": [{"pathname": "main.tex", "file": {"content": fresh}}]})
+            continue
         if doc and (rng.random() < 0.3 or not expected):
             start = rng.randrange(len(doc))
             length = rng.randint(1, min(12, len(doc) - start))
-            cid = f"c{step}"
+            # Now and then one that is there already, cut and pasted here.
+            cid = rng.choice(list(expected)) if expected and rng.random() < 0.3 else f"c{step}"
+            for cell in doc:
+                cell[2].discard(cid)
             for cell in doc[start:start + length]:
                 cell[2].add(cid)
-            changes.append(_edit())
-            changes[-1] = {"operations": [{"pathname": "main.tex", "commentId": cid,
-                                           "ranges": [{"pos": start, "length": length}]}]}
-            expected[cid] = {"original": seen(cid), "last": None}
+            changes.append({"operations": [{"pathname": "main.tex", "commentId": cid,
+                                           "ranges": [{"pos": start, "length": length}]}]})
+            expected.setdefault(cid, {"original": seen(cid), "last": None})
             continue
         ops, new, read = [], [], 0
         before = {cid: seen(cid) for cid in expected}
@@ -291,17 +331,99 @@ def test_the_export_puts_back_what_it_can_and_says_what_it_cannot(monkeypatch, t
 
 
 def test_what_is_left_of_the_words_is_enough_to_place_it(monkeypatch, tmp_path):
-    """Half the commented phrase was cut before the paste, so the reviewer's
+    """Some of the commented phrase was cut before the paste, so the reviewer's
     whole selection is nowhere in the paper, but what remained of it is."""
     cut = " and people"
     at = OLD.index(cut)
 
     class Trimmed(PastedOver):
         now = OLD.replace(cut, "")
-        history = [CREATED, _add("kept", "fast and people"), _edit(at, -len(cut), len(OLD) - at - len(cut))]
+        history = [CREATED, _add("kept", "Touch input is fast and people"), _edit(at, -len(cut), len(OLD) - at - len(cut))]
     comments, _, _ = _run(monkeypatch, tmp_path, Trimmed)
     kept = comments["kept"]
-    assert (kept["anchored_text"], kept["offset"], kept["stale"]) == ("fast", OLD.index("fast"), False)
+    assert (kept["anchored_text"], kept["offset"], kept["stale"]) == ("Touch input is fast", OLD.index("Touch"), False)
+
+
+def _live(comment_at: int, now: str, history: list, changes: list = ()):
+    class Live(PastedOver):
+        def get_project_ranges(self, project_id):
+            return [{"id": "doc1", "ranges": {"changes": list(changes), "comments": [
+                {"op": {"p": comment_at, "c": "", "t": "kept"}}]}}]
+    Live.now, Live.history = now, history
+    return Live
+
+
+def test_a_scrap_of_a_rewritten_word_marks_the_place_and_quotes_nothing(monkeypatch, tmp_path):
+    """"fast" retyped as "fair". The history keeps the comment on the "f", and
+    the export quoted “f” as if that were what the reviewer had marked."""
+    at = OLD.index("fast")
+    now = OLD.replace("fast", "fair")
+    history = [CREATED, _add("kept", "fast"), _edit(at + 1, -3, "air", len(OLD) - at - 4)]
+    comments, markdown, _ = _run(monkeypatch, tmp_path, _live(len(now), now, history))
+    kept = comments["kept"]
+    assert (kept["offset"], kept["anchored_text"], kept["stale"]) == (at, "fast", False)
+    assert "**▸fast◂**" in markdown and "“fast”" in markdown
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["with the history", "without"])
+def test_text_only_suggested_for_deletion_has_not_lost_its_place(monkeypatch, tmp_path, known):
+    """Overleaf empties the comment either way. Here nothing has moved, and
+    the text is still there until someone accepts the change."""
+    words = "Touch input is fast"
+    at, now = OLD.index(words), OLD.replace(words, "")
+    history = [CREATED, _add("kept", words),
+               _edit(at, {"r": len(words), "tracking": {"type": "delete"}}, len(OLD) - at - len(words))]
+    change = {"id": "t", "op": {"p": at, "d": words}, "metadata": {"user_id": "u1"}}
+    comments, markdown, letter = _run(monkeypatch, tmp_path, _live(at, now, history if known else [], [change]))
+    kept = comments["kept"]
+    assert (kept["offset"], kept["anchored_text"]) == (at, words)
+    assert (kept["stale"], kept["text_deleted"], kept["nearest_heading"]) == (False, False, "Intro")
+    assert "Place lost" not in markdown and "§ Intro (`main.tex` line 2)" in letter
+
+
+def test_another_suggested_deletion_at_the_same_spot_is_not_taken_for_it(monkeypatch, tmp_path):
+    change = {"id": "t", "op": {"p": len(NEW), "d": "Thanks."}, "metadata": {"user_id": "u1"}}
+
+    class Client(PastedOver):
+        def get_project_ranges(self, project_id):
+            ranges = super().get_project_ranges(project_id)
+            ranges[0]["ranges"]["changes"] = [change]
+            return ranges
+    comments, _, _ = _run(monkeypatch, tmp_path, Client)
+    assert comments["kept"]["anchored_text"] == "twelve people"
+    assert comments["rewritten"]["stale"] and comments["rewritten"]["text_deleted"]
+
+
+@needs_node
+def test_both_say_the_same_about_each_kind_of_lost_comment():
+    """The two exports, over the same paper, the same history and the same
+    suggested change."""
+    from overleaf_comments_export.export import _suggested_deletion
+    cases = []
+    for name, changes in {**HARD, "pasted over": PASTED_OVER}.items():
+        for text in (OLD, NEW, OLD.replace("fast and people", "fast"), ""):
+            for cid, past in recover_anchors(changes, ["c", "kept", "rewritten"],
+                                             lambda h: OLD if h == "h1" else None).items():
+                pending = [{"op": {"p": 3, "d": past.original.text + "!"}}]
+                cases.append((text, past, pending))
+    script = ("const core = require(process.argv[1]);"
+              "const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+              "process.stdout.write(JSON.stringify(cases.map(([text, past, pending]) => {"
+              "  const r = core.locateLost(text, past);"
+              "  return [r && [r.offset, r.text], core.suggestedDeletion(pending, 3, past), core.suggestedDeletion(pending, 4, past)]; })));")
+    out = subprocess.run(["node", "-e", script, str(CORE)], capture_output=True, encoding="utf-8", check=True,
+                         input=json.dumps([(t, asdict(p), c) for t, p, c in cases])).stdout
+    ours = [[list(r) if (r := locate_lost(t, p)) else None, _suggested_deletion(c, 3, p), _suggested_deletion(c, 4, p)]
+            for t, p, c in cases]
+    assert json.loads(out) == ours
+    assert len(cases) > 30 and any(r[0] for r in ours) and any(not r[0] for r in ours)
+
+
+def test_whats_new_does_not_name_a_line_for_a_lost_comment():
+    from overleaf_comments_export.since import _where
+    lost = {"pathname": "main.tex", "line": 812, "nearest_heading": "Conclusion", "stale": True, "text_deleted": True}
+    assert _where(lost) == "main.tex, text since deleted"
+    assert _where({**lost, "stale": False}) == "main.tex, line 812, § Conclusion"
 
 
 @pytest.mark.parametrize("nothing_useful", [[], [{"operations": 5}], ["?"]])

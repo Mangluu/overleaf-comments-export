@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import ssl
+import sys
 import time
 from typing import Any, Optional
 from urllib.parse import unquote, urlparse
@@ -102,7 +103,6 @@ def _linux_firefox_dirs() -> list[str]:
 
 def _linux_firefox_cookie_file() -> str | None:
     """cookies.sqlite of the default Firefox profile in those places, if any."""
-    import sys
     if not sys.platform.startswith("linux"):
         return None
     try:
@@ -162,7 +162,9 @@ def _why_unreadable(error: Exception) -> str:
     text = str(error)
     if re.search(r"(?i)\b(fail(ed)? to find|could not find|can ?not find)\b", text):
         return "not installed"
-    if isinstance(error, PermissionError) or "Operation not permitted" in text:
+    # On a Mac browser-cookie3 reports the refusal in its own words.
+    if (isinstance(error, PermissionError) or "Operation not permitted" in text
+            or sys.platform == "darwin" and "Unable to read database file" in text):
         return "no permission to read its cookies"
     first = text.splitlines()[0][:120] if text else ""
     return f"could not read its cookies ({type(error).__name__}{': ' + first if first else ''})"
@@ -177,7 +179,6 @@ def _cookie_read_failed(browser: str) -> str:
     downloaded app is also a lot to ask, so the options that need no permission
     at all come first.
     """
-    import sys
 
     lines = [f"Could not read the Overleaf cookie from {browser}.", ""]
     if sys.platform == "darwin":
@@ -458,9 +459,14 @@ class OverleafClient:
             logger.info("Using the Overleaf session from %s.", browser)
             self.browser_used = browser
             return self._session_from(jar)
+        blocked = sys.platform == "darwin" and any("no permission" in t for t in tried)
         raise UserFacingError(
             f"No browser on this computer is signed in to {host}.\n\n"
             "Tried:\n  " + "\n  ".join(tried) + "\n\n"
+            + ("macOS would not let this read some of them. To allow it, open "
+               "System Settings, Privacy & Security, Full Disk Access, and turn on "
+               "the app you run this from, such as Terminal. Then quit that app and "
+               "open it again.\n\n" if blocked else "") +
             f"Sign in to Overleaf in one of them and run this again. Or name the "
             f"browser, with --browser firefox on the command line or the Sign in "
             f"using list in the window. Or paste the session cookie with --cookie, "
@@ -504,16 +510,25 @@ class OverleafClient:
         # self-hosted instance returns no cookies at all.
         host = urlparse(self.base_url).hostname or "overleaf.com"
         domain_name = _cookie_domain_for(host)
+        def holds_session(jar) -> bool:
+            return bool(_pick_session_cookie((c.name for c in jar), self.cookie_name))
+
+        # ponytail: an older profile with an expired session still wins over a
+        # newer one elsewhere. Check each with _session_is_live if that is reported.
+        jar = error = None
         try:
             jar = loader(domain_name=domain_name)
         except Exception as e:
-            cookie_file = _linux_firefox_cookie_file() if browser == "firefox" else None
-            if not cookie_file:
-                raise
-            logger.info("Firefox was not where browser-cookie3 looks, but is at %s (%s)",
-                        cookie_file, e)
-            jar = loader(cookie_file=cookie_file, domain_name=domain_name)
-        if not _pick_session_cookie((c.name for c in jar), self.cookie_name):
+            error = e
+        if browser == "firefox" and (jar is None or not holds_session(jar)):
+            # Not there, or there but left over from a Firefox no longer used.
+            cookie_file = _linux_firefox_cookie_file()
+            if cookie_file:
+                logger.info("Reading Firefox's cookies from %s instead.", cookie_file)
+                jar = loader(cookie_file=cookie_file, domain_name=domain_name)
+        if jar is None:
+            raise error
+        if not holds_session(jar):
             raise _NoSessionInBrowser(sorted({c.name for c in jar}))
         return jar
 
@@ -539,7 +554,6 @@ class OverleafClient:
         try:
             import browser_cookie3  # type: ignore  # noqa: F401
         except ImportError as e:
-            import sys
             raise RuntimeError(
                 f"browser-cookie3 could not be imported by this Python "
                 f"({sys.executable}). Underlying error: {e}. "
@@ -781,7 +795,8 @@ class OverleafClient:
             return None
 
     def download_compiled_pdf(
-        self, project_id: str, root_doc_id: str | None = None
+        self, project_id: str, root_doc_id: str | None = None,
+        root_path: str | None = None,
     ) -> bytes | None:
         """The PDF Overleaf itself built, or None if it cannot be had.
 
@@ -794,6 +809,10 @@ class OverleafClient:
         not a route Overleaf has, so it always came back 404 and every export
         compiled. The cache route answers in the same shape a compile does.
         Self-hosted servers have no cache, so there it simply compiles.
+
+        The last build may be a draft, with empty boxes for figures, or of
+        another file that was open at the time. The editor uses it only if
+        both match what it would compile itself, and so does this.
         """
         try:
             r = self._request(f"{self.base_url}/project/{project_id}/output/cached/output.overleaf.json")
@@ -803,7 +822,9 @@ class OverleafClient:
         except Exception as e:
             logger.info("No cached build (%s).", type(e).__name__)
             cached = {}
-        if cached.get("status") == "success":
+        built = cached.get("options") or {}
+        if (cached.get("status") == "success" and not built.get("draft")
+                and root_path and built.get("rootResourcePath") == root_path):
             pdf = self._pdf_from(cached)
             if pdf:
                 logger.info("Using the PDF from the last build (%d KB).", len(pdf) // 1024)
@@ -850,9 +871,16 @@ class OverleafClient:
             return None
         # A cached build gives a download address on the site itself. Its plain
         # url points at a compile server that may no longer hold that build.
-        url = (self.base_url + entry["downloadURL"] if entry.get("downloadURL")
+        # Only ever a path. Joined to the site without its slash, "@elsewhere/x"
+        # would name another host.
+        cached = str(entry.get("downloadURL") or "")
+        url = (self.base_url + cached if cached.startswith("/")
                else self._output_url(entry.get("url") or "", build))
-        r = self._request(url)
+        try:
+            r = self._request(url)
+        except (UserFacingError, requests.RequestException) as e:
+            logger.warning("The built PDF could not be downloaded from %s: %s", url, e)
+            return None
         if r.ok and r.content[:4] == b"%PDF":
             return r.content
         logger.warning("The built PDF could not be downloaded: %s returned %s.",

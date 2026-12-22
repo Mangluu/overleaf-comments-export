@@ -325,7 +325,7 @@ def _append_listing(doc, placements, threads, colours) -> None:
     for p in placements:
         c = p.comment
         _, who = _author_of(c, threads)
-        where = c.nearest_heading or c.pathname
+        where = "text since deleted" if c.place_lost else (c.nearest_heading or c.pathname)
         note = (f"page {p.page}" if p.highlighted
                 else f"not marked on the page, {p.reason}")
         body = _popup_text_plain([c], threads).split("] ", 1)[-1]

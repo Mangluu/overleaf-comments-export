@@ -6,7 +6,7 @@
 |---|---|
 | extension version | 1.10.0 |
 | package | chrome-store/extension.zip |
-| package sha256 | `b7b798006258170802215c9866a311c6daf8284354c2ba3b944aef9bf874a49d` |
+| package sha256 | `601397484f3b45e3c1fe6d75b54538f023f9fb5f8f47646bed2737799746c343` |
 | package size | 56K |
 | permissions | unchanged. activeTab, downloads, offscreen, scripting |
 | screenshots | unchanged |
@@ -14,13 +14,20 @@
 What it changes.
 
 - Comments whose text was deleted or pasted over are looked up in the project's
-  history and put back on their real line, if the words are still in the paper.
+  history and put back on their real line, if the words, or what was left of
+  them, are still in the paper.
 - If they are not, the export shows the original words and says the line is
   approximate, on the comment and at the top. It used to say nothing.
 - The spreadsheet has a Place column that says when a line is approximate.
+- A comment on text someone only suggested deleting keeps its line.
+- Lines are right in files that start with a byte order mark.
 
 The history is read through the same requests the editor makes, and only when a
 comment has lost its text. PRIVACY.md says so.
+
+Checked with `browser-extension/e2e` in real Chrome, all 26 checks passing. A
+package built earlier on 22 December 2026 had the same version number and a
+different sha256. Do not upload that one.
 
 ## Update 5
 

@@ -137,52 +137,87 @@ def recover_anchors(
 
     def add(file: _File, op: dict[str, Any]) -> None:
         catch_up(file)
-        first, tail = op["ranges"][0], op["ranges"][-1]
+        cid, first, tail = op["commentId"], op["ranges"][0], op["ranges"][-1]
         span = (first["pos"], tail["pos"] + tail["length"])
-        past[op["commentId"]] = Past(_quote(file.text or "", file.hidden, span))
-        file.comments[op["commentId"]] = span
+        # Added again, under the same id, when its text is cut and pasted
+        # somewhere else or a deletion is undone. It is wherever it was put
+        # last, but what the reviewer selected is what it was put on first.
+        past.setdefault(cid, Past(_quote(file.text or "", file.hidden, span)))
+        for other in files.values():
+            other.comments.pop(cid, None)
+        file.comments[cid] = span
 
     # Whatever is wrong with one file costs that file and no other.
     broken = (ValueError, TypeError, KeyError, IndexError, AttributeError)
+
+    def settle(file: _File | None) -> None:
+        """Note what is left of each comment, before the file goes."""
+        if file is None or not file.comments:
+            return
+        try:
+            catch_up(file)
+        except broken:
+            return
+        for cid, (start, end) in file.comments.items():
+            if " " in file.hidden[start:end]:
+                past[cid].last = _quote(file.text or "", file.hidden, (start, end))
 
     for change in changes:
         for op in change.get("operations") or []:
             path = op.get("pathname")
             file = files.get(path)
             if op.get("file"):
+                settle(file)                # restored, or uploaded over
                 files[path] = _File(op["file"])
             elif isinstance(op.get("newPathname"), str):
                 files.pop(path, None)
                 if op["newPathname"] and file:
+                    settle(files.get(op["newPathname"]))
                     files[op["newPathname"]] = file
+                else:
+                    settle(file)
             elif file and op.get("textOperation"):
                 file.queue.append(op["textOperation"])
-            elif (file and op.get("ranges") and op.get("commentId") in wanted
-                  and op["commentId"] not in past):
+            elif file and op.get("ranges") and op.get("commentId") in wanted:
                 try:
                     add(file, op)
                 except broken:
                     del files[path]
 
     for file in files.values():
-        if not file.comments:
-            continue
-        try:
-            catch_up(file)
-        except broken:
-            continue
-        for cid, (start, end) in file.comments.items():
-            if " " in file.hidden[start:end]:
-                past[cid].last = _quote(file.text or "", file.hidden, (start, end))
+        settle(file)
     return past
+
+
+def mostly_there(words: str, original: str) -> bool:
+    """Enough of what the reviewer selected to stand for it. A letter or two
+    left over from a rewritten word marks the place, but quotes nothing."""
+    return 2 * len(words.strip()) >= len(original.strip())
+
+
+def locate_lost(text: str, past: Past | None) -> tuple[int, str] | None:
+    """Where the comment belongs in today's text, and the words found there.
+
+    What the history has left of it first, because its surroundings are the
+    recent ones. A scrap of it is only better than nothing.
+    """
+    if past is None:
+        return None
+    last, original = past.last, past.original
+    whole = last if last and mostly_there(last.text, original.text) else None
+    return find_again(text, whole) or find_again(text, original) or find_again(text, last)
 
 
 def find_again(text: str, quote: Quote | None) -> tuple[int, str] | None:
     """(offset, words) in today's text, or None when that is not certain.
 
-    Checked on a real paper against 69 comments whose place was known: 57
-    found, none wrong, 12 left alone. A wrong line is worse than none, so words
-    found twice need surroundings that clearly pick one of the two.
+    A wrong line is worse than none. Words found once still need something
+    around them to match, because the copy that is left may not be the one that
+    was commented on, and more of it the shorter they are. Words found twice
+    need surroundings that clearly pick one of the two.
+
+    On a real paper with 69 comments whose place was known, 67 were put on the
+    right line, 2 were left alone, and none went to a wrong one.
     """
     if quote is None or not quote.text.strip():
         return None
@@ -207,6 +242,6 @@ def find_again(text: str, quote: Quote | None) -> tuple[int, str] | None:
         at = text.find(words, at + 1)
     if best == -1:
         return None
-    sure = (best_score >= 20 or len(words.strip()) >= 40) if second == -1 else (
-        best_score >= 80 and best_score >= 2 * second)
+    enough = 20 if second == -1 and len(words.strip()) >= 10 else 80
+    sure = best_score >= enough and best_score >= 2 * second
     return (best, words) if sure else None

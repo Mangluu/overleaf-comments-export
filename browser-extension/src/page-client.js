@@ -233,15 +233,19 @@
       throw new RequestError(tx("http", { path, status: response.status }), response.status);
     }
 
+    // Not response.text(), which drops a byte order mark that Overleaf counts,
+    // so every position in a file that has one would be off by one.
+    const text = async () => new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.arrayBuffer());
+
     // A document download names its file in this header, and on today's
     // Overleaf that is the only place the name is to be had.
     if (responseType === "doc") {
       return {
-        text: await response.text(),
+        text: await text(),
         name: core.fileNameFromDisposition(response.headers.get("content-disposition")),
       };
     }
-    if (responseType === "text") return response.text();
+    if (responseType === "text") return text();
     try {
       return await response.json();
     } catch {

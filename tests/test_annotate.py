@@ -85,6 +85,21 @@ def test_offset_past_end_of_document_is_clamped():
 
 # ---- insertion order ----
 
+def test_a_note_never_lands_after_the_document_has_ended():
+    """Where Overleaf leaves a comment whose text was pasted over. LaTeX does
+    not read that far, so the note was written and never seen."""
+    text = "\\begin{document}\nHello.\n\\end{document}\n"
+    for offset in (len(text), text.index("\\end") + 5):
+        assert safe_insertion_point(text, offset, "") == text.index("\\end{document}")
+    # A stray dollar in a comment reads as maths that never closes, and the way
+    # out of it is the end of the file.
+    text = "\\begin{document}\n% paid them $5 each\nHello.\n\\end{document}\n"
+    assert safe_insertion_point(text, text.index("Hello"), "") <= text.index("\\end{document}")
+    # One that is commented out ends nothing.
+    text = "Hello.\n% \\end{document}\nMore.\n"
+    assert safe_insertion_point(text, len(text), "") == len(text)
+
+
 def test_insertions_do_not_shift_each_other():
     """Every note must land at its own anchor, which only works if insertion
     runs backwards through the document."""
