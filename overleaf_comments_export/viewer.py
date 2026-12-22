@@ -40,6 +40,7 @@ def _trim(payload: dict[str, Any]) -> dict[str, Any]:
                       if fl and fl.get("number") else
                       (f"{str(fl.get('kind') or '').capitalize()}" if fl else "")),
             "on": c.get("anchored_text") or "",
+            "lost": bool(c.get("text_deleted") and c.get("stale")),
             "resolved": bool(thread.get("resolved")),
             "messages": [{
                 "who": (m.get("user") or {}).get("name")
@@ -160,6 +161,7 @@ function draw() {{
         ${{c.section ? `<span>§ ${{esc(c.section)}}</span>` : ""}}
         ${{c.float ? `<span class="tag">${{esc(c.float)}}</span>` : ""}}
         ${{c.resolved ? `<span class="tag">Resolved</span>` : ""}}
+        ${{c.lost ? `<span>⚠ text deleted, line approximate</span>` : ""}}
       </div>
       ${{c.on ? `<blockquote>${{esc(c.on)}}</blockquote>` : ""}}
       ${{c.messages.map((m, i) => `

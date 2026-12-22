@@ -749,6 +749,37 @@ class OverleafClient:
             logger.warning("Could not list the project's paths: %s", e)
             return []
 
+    def get_history(self, project_id: str) -> list[dict[str, Any]]:
+        """Every edit in the project's history, oldest first.
+
+        Only asked for when a comment has lost its text. Anything short of the
+        whole of it is still worth having, so a failure ends the list here
+        rather than the export.
+        """
+        changes: list[dict[str, Any]] = []
+        give_up_at = time.monotonic() + 60
+        try:
+            while time.monotonic() < give_up_at:
+                page = self._get(f"/project/{project_id}/changes"
+                                 f"?since={len(changes)}&paginated=true")
+                batch = page if isinstance(page, list) else page.get("changes") or []
+                changes += batch
+                if isinstance(page, list) or not page.get("hasMore") or not batch:
+                    break
+        except (UserFacingError, requests.RequestException, ValueError, AttributeError) as e:
+            logger.warning("Could not read all of the project's history: %s", e)
+        return changes
+
+    def get_blob(self, project_id: str, blob_hash: str) -> str | None:
+        """A file as the history stored it, or None if it cannot be had."""
+        try:
+            r = self._checked(f"/project/{project_id}/blob/{blob_hash}")
+            # Not r.text, which guesses when the server names no encoding.
+            return r.content.decode("utf-8")
+        except (UserFacingError, requests.RequestException, ValueError) as e:
+            logger.warning("Could not read %s from the history: %s", blob_hash, e)
+            return None
+
     def download_compiled_pdf(
         self, project_id: str, root_doc_id: str | None = None
     ) -> bytes | None:

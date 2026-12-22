@@ -21,6 +21,7 @@
       rangesWarning: "无法读取评论锚点，评论仍会导出但可能没有文件名和行号",
       filesWarning: "部分文件无法确定文件名，将使用文档 ID 命名",
       sourceWarning: "无法下载源文件 {file}，相关评论将作为未定位讨论导出",
+      lostWarning: "{count} 条评论所标注的原文已被删除，行号仅供参考",
       noOpenDoc: "无法确定当前打开的是哪个文件。请在左侧文件列表中点击该文件，或取消勾选“仅当前文件”。",
     },
     en: {
@@ -35,6 +36,7 @@
       rangesWarning: "Comment anchors were unavailable; comments were exported without reliable filenames or line numbers",
       filesWarning: "Some files could not be named, so they use document IDs instead",
       sourceWarning: "Could not download {file}; its comments were exported as unlocated discussions",
+      lostWarning: "The text under {count} of the comments has since been deleted, so their line numbers are approximate",
       noOpenDoc: "Could not tell which file is open. Click it in the file list on the left, or untick This file only.",
     },
   };
@@ -347,6 +349,27 @@
   // result. Every message below, "not signed in" among them, used to arrive
   // as that null, and the reader saw "did not return a valid result" instead.
   // So collect never throws. It hands any failure back as data.
+  // Every edit in the project's history, oldest first. Only asked for when a
+  // comment has lost its text, and anything short of the whole of it is still
+  // worth having, so nothing that goes wrong here stops the export.
+  async function readHistory(projectId) {
+    const changes = [];
+    const giveUpAt = Date.now() + 60000;
+    try {
+      for (;;) {
+        await throwIfStopped();
+        await report("history", changes.length, 0);
+        const page = await request(`/project/${projectId}/changes?since=${changes.length}&paginated=true`);
+        const batch = Array.isArray(page) ? page : page?.changes || [];
+        changes.push(...batch);
+        if (!page?.hasMore || !batch.length || Date.now() > giveUpAt) break;
+      }
+    } catch (error) {
+      if (error instanceof ExportStopped) throw error;
+    }
+    return changes;
+  }
+
   async function collect(userOptions = {}) {
     try {
       return await collectOrThrow(userOptions);
@@ -537,6 +560,22 @@
       });
     }
 
+    const lostIds = rangeEntries
+      .filter((entry) => !openDocId || entry.docId === openDocId)
+      .flatMap((entry) => entry.comments)
+      .filter((comment) => !comment?.op?.c)
+      .map((comment) => String(comment?.op?.t || comment?.t || ""));
+    let recovered = {};
+    if (lostIds.length) {
+      const changes = await readHistory(projectId);
+      try {
+        recovered = await core.recoverAnchors(changes, lostIds,
+          (hash) => request(`/project/${projectId}/blob/${encodeURIComponent(hash)}`, "text"));
+      } catch {
+        // Not in a shape this knows. The comments are still exported, marked.
+      }
+    }
+
     await throwIfStopped();
     await report("building", 0, 0);
 
@@ -575,7 +614,10 @@
       includeResolved: options.includeResolved,
       reviewer: options.reviewer || "",
       includeChanges: options.includeChanges,
+      recovered,
     });
+    const lost = exported.payload.comments.filter((comment) => comment.text_deleted && comment.stale).length;
+    if (lost) warnings.push(tx("lostWarning", { count: lost }));
 
     const summary = exported.payload.summary;
     return {

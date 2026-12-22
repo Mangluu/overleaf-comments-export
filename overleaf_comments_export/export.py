@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from . import __version__
 from .anchors import build_line_starts, resolve_anchor
+from .history import CONTEXT as HISTORY_CONTEXT, Past, find_again, recover_anchors
 from .annotate import ANNOTATE_STYLES, annotate_document
 from .client import OVERLEAF_BASE, OverleafClient, UserFacingError, base_url_for, parse_project_id
 from .filenames import place_docs
@@ -734,6 +735,27 @@ def run_export(
                         extra_texts[doc_id_to_path[doc_id]] = text
                 logger.info("Named %d file(s) from their downloads.", len(placed))
 
+            lost_ids = [
+                str((c.get("op") or {}).get("t") or c.get("t") or "")
+                for _, comments_list, _ in commented for c in comments_list
+                if not (c.get("op") or {}).get("c")
+            ]
+            recovered: dict[str, Past] = {}
+            if lost_ids:
+                _stop_if_asked(should_cancel)
+                progress(f"{len(lost_ids)} comment(s) are on text that has since been "
+                         "deleted. Looking them up in the project's history…")
+                try:
+                    recovered = recover_anchors(
+                        client.get_history(project_id), lost_ids,
+                        lambda blob_hash: client.get_blob(project_id, blob_hash))
+                except ExportCancelled:
+                    raise
+                except Exception as e:
+                    # Not in a shape this knows. The comments are still
+                    # exported, marked as having lost their place.
+                    logger.warning("Could not use the project's history: %s", e)
+
             for doc_id, comments_list, changes_list in commented:
                 if doc_id not in texts:
                     continue
@@ -748,9 +770,28 @@ def run_export(
                         continue
                     offset = int(op.get("p", 0))
                     anchored_text = op.get("c") or ""
+                    text_deleted = not anchored_text
+                    past = recovered.get(str(thread_id)) if text_deleted else None
+                    again = past and (find_again(doc.text, past.last)
+                                      or find_again(doc.text, past.original))
+                    if again:
+                        offset, anchored_text = again
                     resolved_offset, line, col, stale = resolve_anchor(doc, offset, anchored_text)
                     heading = nearest_heading(doc.headings, line)
                     context = _extract_context(doc, resolved_offset, anchored_text, line)
+                    if past and not again:
+                        # Its words and what was around them, as they were. What
+                        # surrounds it now is only wherever Overleaf dropped it.
+                        was = past.original
+                        anchored_text = was.text
+                        context = SourceContext(
+                            before=_normalize_ws(was.before),
+                            anchor=_normalize_ws(was.text),
+                            after=_normalize_ws(was.after),
+                            truncated_before=len(was.before) == HISTORY_CONTEXT,
+                            truncated_after=len(was.after) == HISTORY_CONTEXT,
+                            line_no=line,
+                        )
                     anchored.append(
                         AnchoredComment(
                             thread_id=str(thread_id),
@@ -763,6 +804,7 @@ def run_export(
                             col=col,
                             nearest_heading=heading,
                             stale=stale,
+                            text_deleted=text_deleted,
                             context=context,
                             float_ref=enclosing_float(doc.floats, resolved_offset),
                         )
@@ -1187,7 +1229,8 @@ def run_export(
         progress(f"Wrote {agents_path.name}")
 
         if stale_count:
-            progress(f"{stale_count} comment anchor(s) were stale (text moved or removed).")
+            progress(f"{stale_count} comment(s) have an approximate line, because "
+                     "their text was moved or deleted.")
 
         # Nothing above this line touched the folder the user chose. Everything
         # appears at once, or not at all.
@@ -1384,6 +1427,7 @@ def _build_structured_json(
         ),
                 "anchored_text": c.anchored_text,
                 "stale": c.stale,
+                "text_deleted": c.text_deleted,
                 # When the point was first raised, and when the thread last
                 # moved. The browser extension has emitted both under the same
                 # schema version since it shipped.
@@ -1488,8 +1532,8 @@ You are reading an Overleaf comment export produced by
 - `files` — list of `{{ pathname, doc_id, comment_count, change_count,
   comment_short_ids, change_short_ids }}`
 - `comments` — list of `{{ short_id, thread_id, doc_id, pathname, line, col,
-  offset, nearest_heading, enclosing_float, anchored_text, stale, created_at,
-  last_activity_at, reply_count, context }}`. To get the
+  offset, nearest_heading, enclosing_float, anchored_text, stale, text_deleted,
+  created_at, last_activity_at, reply_count, context }}`. To get the
   discussion, look up `threads[thread_id]`.
 - `tracked_changes` — list of `{{ short_id, id, doc_id, pathname, kind
   (insertion|deletion), content, line, col, offset, nearest_heading, user,
@@ -1512,6 +1556,12 @@ rendered output where truncation is true.
   is a question, answer it; if it's a request, attempt the change.
 - Stale comments (`stale: true`) may not point to the current location in the
   doc. Use `anchored_text` and `nearest_heading` to find the right spot.
+- `text_deleted: true` means the text the comment was on was deleted or pasted
+  over, so Overleaf no longer has it. With `stale: false` the place was found
+  again from the project's history and can be trusted. With `stale: true` the
+  line, section and offset are only where Overleaf left the comment, so ignore
+  them. `anchored_text` and `context` then hold the original wording when the
+  history still had it. Look for the passage that replaced it.
 - Tracked changes (`T001`-prefixed) are not comment threads; they are
   insertions/deletions someone made with "Track Changes" enabled. Treat them
   as suggested edits to accept, reject, or modify.

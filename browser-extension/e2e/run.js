@@ -77,6 +77,29 @@ async function backgroundExport() {
     check("a comments.json over 2 MB arrives whole", Boolean(parsed) && big.length > 2 * 1024 * 1024, `${(big.length / 1048576).toFixed(1)} MB, ${parsed ? parsed.comments.length + " comments" : "unparsable"}`);
     site.state.bulk = 0;
 
+    // Someone pasted a new version over the paper, so Overleaf left the
+    // comment on its last line with no text. The history knows better.
+    const paper = site.state.docs[0];
+    const asItWas = { text: paper.text, comments: paper.comments };
+    site.state.blobs.old = paper.text;
+    paper.text = paper.text.replace("\\section{Intro}\n", "\\section{Intro}\nA new first line.\n");
+    paper.comments = [{ thread: "t1", on: "" }];
+    site.state.history = [
+      { operations: [{ pathname: paper.path, file: { hash: "old" } }] },
+      { operations: [{ pathname: paper.path, commentId: "t1", ranges: [{ pos: asItWas.text.indexOf("Touch input"), length: 11 }] }] },
+      { operations: [{ pathname: paper.path, textOperation: [-asItWas.text.length, paper.text] }] },
+    ];
+    await sleep(1100);
+    await exportAndClosePopup({ formats: { markdown: true, json: true } });
+    done = await finished();
+    const pastedPath = path.join(downloads, done.folder, "comments.json");
+    await waitFor(() => fs.existsSync(pastedPath));
+    await sleep(500);
+    const back = JSON.parse(fs.readFileSync(pastedPath, "utf8")).comments.find((c) => c.thread_id === "t1");
+    check("a comment stranded by a paste goes back to its line", back.anchored_text === "Touch input" && back.text_deleted && !back.stale
+      && paper.text.slice(back.offset).startsWith("Touch input"), `line ${back.line}`);
+    Object.assign(paper, asItWas);
+
     // 4. Signed out: the page's own words reach the reader.
     site.state.threadsStatus = 401;
     await exportAndClosePopup();

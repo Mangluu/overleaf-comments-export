@@ -193,7 +193,7 @@ test("collect never throws, because Chrome would lose what it threw", async () =
 
 const PROJECT = "0123456789abcdef01234567";
 
-function todaysOverleaf({ docs, threads, openDocId = null, entities = "ok", leftOver = null }) {
+function todaysOverleaf({ docs, threads, openDocId = null, entities = "ok", leftOver = null, history = null }) {
   const requests = [];
   global.OverleafCommentsCore = require("../src/export-core.js");
   global.OverleafCommentsXlsx = require("../src/xlsx.js");
@@ -225,7 +225,7 @@ function todaysOverleaf({ docs, threads, openDocId = null, entities = "ok", left
       return json(docs.map((doc) => ({
         _id: doc.id,
         ranges: {
-          comments: (doc.comments || []).map(({ thread, on }) => ({ op: { t: thread, p: doc.text.indexOf(on), c: on } })),
+          comments: (doc.comments || []).map(({ thread, on }) => ({ op: { t: thread, p: on ? doc.text.indexOf(on) : doc.text.length, c: on } })),
           changes: [],
         },
       })));
@@ -234,6 +234,13 @@ function todaysOverleaf({ docs, threads, openDocId = null, entities = "ok", left
       if (entities !== "ok") return new Response("", { status: 500 });
       return json({ project_id: PROJECT, entities: docs.map((doc) => ({ path: `/${doc.path}`, type: "doc" })) });
     }
+    // One change to a page, so paging is exercised by the shortest history.
+    const since = url.match(/^\/project\/[0-9a-f]{24}\/changes\?since=(\d+)&paginated=true$/);
+    if (since && history) {
+      const from = Number(since[1]);
+      return json({ changes: history.changes.slice(from, from + 1), hasMore: from + 1 < history.changes.length });
+    }
+    if (history && url === `/project/${PROJECT}/blob/old`) return new Response(history.blob, { status: 200 });
     const download = url.match(/^\/Project\/[0-9a-f]{24}\/doc\/([^/]+)\/download$/);
     const doc = download && docs.find((d) => d.id === decodeURIComponent(download[1]));
     if (doc) {
@@ -388,4 +395,55 @@ test("code injected by an older version never answers for a newer one", async ()
   const result = await collect(fromPopup());
   assert.notEqual(result, "stale");
   assert.equal(result.ok, true);
+});
+
+// Somebody pasted a new version over the whole paper. Overleaf dropped both
+// comments at the very end with no text, and the export said nothing about it.
+const BEFORE = "\\section{Intro}\nTouch input is fast.\n\\section{End}\nThe effect was large and surprising.\n";
+const AFTER = "\\section{Intro}\nA new line.\nTouch input is fast.\n\\section{End}\nAccuracy rose.\n";
+const pastedOver = {
+  docs: [{ id: MAIN, path: "main.tex", text: AFTER, comments: [{ thread: "kept", on: "" }, { thread: "gone", on: "" }] }],
+  threads: { kept: thread("kept", "Ana", "a@uni.edu", "Cite this."), gone: thread("gone", "Ben", "b@uni.edu", "Tone down.") },
+};
+const output = (result, end) => result.outputs.find((o) => o.filename.endsWith(end)).content;
+const at = (id, words) => ({ operations: [{ pathname: "main.tex", commentId: id, ranges: [{ pos: BEFORE.indexOf(words), length: words.length }] }] });
+
+test("comments left at the end of a pasted paper go back where they were", async () => {
+  const { collect, requests } = todaysOverleaf({ ...pastedOver, history: { blob: BEFORE, changes: [
+    { operations: [{ pathname: "main.tex", file: { hash: "old" } }] },
+    at("kept", "Touch input"), at("gone", "large and surprising"),
+    { operations: [{ pathname: "main.tex", textOperation: [-BEFORE.length, AFTER] }] },
+  ] } });
+  const result = await collect({ language: "en", formats: { markdown: true, json: true } });
+  assert.equal(result.ok, true, result.error);
+  const { comments } = JSON.parse(output(result, "comments.json"));
+  const kept = comments.find((c) => c.thread_id === "kept");
+  assert.deepEqual([kept.line, kept.anchored_text, kept.stale, kept.text_deleted], [3, "Touch input", false, true]);
+  const gone = comments.find((c) => c.thread_id === "gone");
+  assert.deepEqual([gone.anchored_text, gone.stale, gone.text_deleted], ["large and surprising", true, true]);
+  assert.match(gone.context.before, /The effect was$/);
+  const markdown = result.outputs[0].content;
+  assert.match(markdown, /Place lost:\*\* 1\./);
+  assert.match(markdown, /Place found again:\*\* 1\./);
+  assert.match(markdown, /▸large and surprising◂/);
+  assert.match(result.warnings.join(), /under 1 of the comments .*approximate/);
+  assert.equal(requests.filter((url) => url.includes("/changes?")).length, 4, "every page of the history was read");
+});
+
+test("with no history to read, the export still finishes and still says so", async () => {
+  for (const history of [null, { blob: "", changes: [{ operations: 5 }] }]) {
+    const { collect } = todaysOverleaf({ ...pastedOver, history });
+    const result = await collect({ language: "zh", formats: { markdown: true, json: true } });
+    assert.equal(result.ok, true, result.error);
+    assert.match(result.outputs[0].content, /位置丢失：\*\* 2/);
+  }
+});
+
+test("a paper whose comments all have their text never asks for its history", async () => {
+  const { collect, requests } = todaysOverleaf({
+    docs: [{ id: MAIN, path: "main.tex", text: AFTER, comments: [{ thread: "kept", on: "Touch input" }] }],
+    threads: { kept: pastedOver.threads.kept },
+  });
+  assert.equal((await collect({ formats: { json: true } })).ok, true);
+  assert.equal(requests.some((url) => url.includes("/changes")), false);
 });

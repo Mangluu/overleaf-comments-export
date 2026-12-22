@@ -335,17 +335,17 @@ test("the version the export reports is the version in the manifest", () => {
   assert.equal(core.TOOL_VERSION, `${manifest.version}-extension`);
 });
 
-test("a comment on a position, with no anchored text, is not stale", () => {
-  // Overleaf sends those with no text. On a real paper this flagged 120 of
-  // 134 comments "⚠ stale" when not one of them had moved.
+test("a comment with no text left is stale", () => {
+  // Overleaf only attaches a comment to some text, so none left means it was
+  // deleted. This test used to say the opposite, and a paper with every
+  // comment on its last line was exported without a word.
   const core = require("../src/export-core.js");
   const text = "\\section{A}\nTouch input is fast.\n";
   const starts = core.buildLineStarts(text);
-  assert.equal(core.resolveAnchor(text, starts, 14, "").stale, false);
-  assert.equal(core.resolveAnchor(text, starts, 14, null).stale, false);
-  // Past the end is kept inside the text, and still not called stale.
+  assert.equal(core.resolveAnchor(text, starts, 14, "").stale, true);
+  assert.equal(core.resolveAnchor(text, starts, 14, null).stale, true);
+  // Past the end is kept inside the text.
   const far = core.resolveAnchor(text, starts, 9999, "");
-  assert.equal(far.stale, false);
   assert.ok(far.offset < text.length);
   // Real anchors keep their meaning.
   assert.equal(core.resolveAnchor(text, starts, text.indexOf("fast"), "fast").stale, false);

@@ -1,6 +1,28 @@
 # Submission record
 
-## Update 5, ready to upload
+## Update 6, ready to upload
+
+| | |
+|---|---|
+| extension version | 1.10.0 |
+| package | chrome-store/extension.zip |
+| package sha256 | `b7b798006258170802215c9866a311c6daf8284354c2ba3b944aef9bf874a49d` |
+| package size | 56K |
+| permissions | unchanged. activeTab, downloads, offscreen, scripting |
+| screenshots | unchanged |
+
+What it changes.
+
+- Comments whose text was deleted or pasted over are looked up in the project's
+  history and put back on their real line, if the words are still in the paper.
+- If they are not, the export shows the original words and says the line is
+  approximate, on the comment and at the top. It used to say nothing.
+- The spreadsheet has a Place column that says when a line is approximate.
+
+The history is read through the same requests the editor makes, and only when a
+comment has lost its text. PRIVACY.md says so.
+
+## Update 5
 
 Replaces 1.8.1. If 1.8.1 was never uploaded, skip it: 1.9.0 contains it.
 

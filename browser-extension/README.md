@@ -100,6 +100,9 @@ site update may require an extension update.
   `/ranges` endpoint or the page file tree was not available. Those comments
   are still exported, under the section for discussions that could not be
   placed.
+- **Comments say the text was deleted and the line is approximate.** Someone
+  rewrote or pasted over the text they were on, and Overleaf moved them. The
+  original words are shown with each one when the project's history has them.
 - **Nothing changed after loading a new version.** Reload the extension on the
   extensions page, then refresh any Overleaf tabs that were already open.
 

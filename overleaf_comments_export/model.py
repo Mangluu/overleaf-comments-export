@@ -58,6 +58,15 @@ class AnchoredComment:
     # The figure or table this sits inside, when it sits inside one. Reviewers
     # comment on captions constantly, and a line number in a float says little.
     float_ref: Optional["Float"] = None
+    # Overleaf no longer has the text it was on. With stale False its place was
+    # found again from the project's history. With stale True the position is
+    # only where Overleaf left it, and anchored_text and context are the
+    # original wording, when the history had it.
+    text_deleted: bool = False
+
+    @property
+    def place_lost(self) -> bool:
+        return self.text_deleted and self.stale
 
 
 @dataclass

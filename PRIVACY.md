@@ -9,6 +9,10 @@ Your Overleaf project: the comment threads, the tracked changes, and the text
 of the files that carry a comment. It reads them through the same requests the
 Overleaf editor itself makes.
 
+If the text a comment was on has been deleted, it also reads the project's
+edit history, to find what that text was. It keeps only those words and a few
+around them, in the export.
+
 ## How it signs in
 
 **The browser extension** uses the Overleaf tab you already have open. It never

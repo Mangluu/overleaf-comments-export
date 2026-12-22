@@ -4,7 +4,22 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+- **Comments whose text was deleted go back where they were.** Paste a new
+  version over a paper and Overleaf drops every comment on its last line with
+  no text. The export now replays the project's history to find what each one
+  was on, and puts it back on its real line if those words are still in the
+  paper. If they are not, it shows the original words and what was around them.
+  On one real paper with 76 such comments it got the words back for all 76 and
+  the place back for 38. It is only asked for when a comment has lost its text.
+- `text_deleted` on each comment in `comments.json`, and a `Place` column in
+  the spreadsheet that says when a line is approximate.
+
 ### Fixed
+- **A comment with no text left is called approximate again.** 0.22.1 stopped
+  marking them, on the belief that Overleaf lets a comment sit on a bare
+  position. It does not. No text always means the text was deleted, so a paper
+  with every comment piled on one line was exported without a word about it.
 - **`--browser auto` passes over a browser whose saved session has expired.**
   Firefox is tried first, so a session left there months ago won over the
   browser actually in use, and the export failed as signed out. Auto now asks

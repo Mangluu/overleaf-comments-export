@@ -106,12 +106,11 @@ def test_nearest_heading_before_first_returns_none():
     assert nearest_heading(hs, 1) is None
 
 
-def test_a_comment_on_a_position_is_not_stale():
-    """Overleaf lets a comment attach to a point rather than a selection, and
-    sends those with no anchored text. Nothing has moved and there is nothing
-    to check against, so calling them stale is a false alarm. One real paper
-    had 74 of 131 comments flagged that way when none of them had moved, which
-    hides the ones that genuinely did."""
+def test_a_comment_with_no_text_left_is_stale():
+    """Overleaf only attaches a comment to some text, so no text means it was
+    deleted and the position is wherever the comment was dropped. This test
+    used to say the opposite, and a paper with every comment on its last line
+    was exported without a word."""
     from overleaf_comments_export.anchors import build_line_starts, resolve_anchor
     from overleaf_comments_export.model import DocText
 
@@ -121,7 +120,7 @@ def test_a_comment_on_a_position_is_not_stale():
 
     at = text.index("three")
     offset, line, col, stale = resolve_anchor(doc, at, "")
-    assert stale is False, "an empty anchor was reported as stale"
+    assert stale is True
     assert offset == at, "the position was moved even though nothing was wrong"
     assert line == 2
 
@@ -135,7 +134,7 @@ def test_an_empty_anchor_beyond_the_file_is_still_bounded():
                   line_starts=build_line_starts(text), headings=[])
     offset, _, _, stale = resolve_anchor(doc, 9999, "")
     assert 0 <= offset < len(text)
-    assert stale is False
+    assert stale is True
 
 
 def test_text_that_really_moved_is_still_stale():

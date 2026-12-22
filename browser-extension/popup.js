@@ -72,6 +72,7 @@ const COPY = {
     stopped: "Stopped. Nothing was downloaded.",
     progressFiles: "Reading file {done} of {total}…",
     progressIncludes: "Reading {total} more file(s) the paper pulls in…",
+    progressHistory: "Looking up comments whose text was deleted…",
     progressBuilding: "Putting the export together…",
     languageName: "English",
     title: "Export project comments",
@@ -115,6 +116,7 @@ const COPY = {
     stopped: "已停止，未下载任何文件。",
     progressFiles: "正在读取第 {done} / {total} 个文件…",
     progressIncludes: "正在读取论文引用的另外 {total} 个文件…",
+    progressHistory: "正在查找原文已删除的评论…",
     progressBuilding: "正在生成导出内容…",
     languageName: "中文",
     title: "导出项目评论",
@@ -174,6 +176,7 @@ function showProgress({ stage, done, total }) {
   if (!busy) return;
   if (stage === "files") ui.progress.textContent = t("progressFiles", { done, total });
   else if (stage === "includes") ui.progress.textContent = t("progressIncludes", { total });
+  else if (stage === "history") ui.progress.textContent = t("progressHistory");
   else ui.progress.textContent = t("progressBuilding");
 }
 let pageStatus = "checking";

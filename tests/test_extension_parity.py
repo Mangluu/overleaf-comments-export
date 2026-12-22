@@ -167,13 +167,12 @@ def test_no_subprocess_decodes_with_the_locale_encoding():
 
 
 # The same anchor, resolved by both. Only the first comment of one fixture is
-# compared above, and it has anchored text, so when the extension flagged every
-# comment without text as stale and Python did not, nothing noticed. On a real
-# paper that was 120 false alarms out of 134 comments.
+# compared above, and it has anchored text, so when the two disagreed about a
+# comment with none, nothing noticed.
 ANCHOR_TEXT = ("\\section{Intro}\nTouch input is fast.\n"
                + "x" * 400 + "\nWe ran twelve people.\n")
 ANCHOR_CASES = [
-    (ANCHOR_TEXT.index("Touch"), ""),                        # a position, no text
+    (ANCHOR_TEXT.index("Touch"), ""),                        # its text was deleted
     (ANCHOR_TEXT.index("Touch"), "Touch input"),             # exactly where it says
     (ANCHOR_TEXT.index("Touch") + 5, "Touch input"),         # moved a little
     (0, "twelve people"),                                    # moved far

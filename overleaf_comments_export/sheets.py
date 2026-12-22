@@ -22,7 +22,7 @@ from typing import Any
 
 COMMENT_COLUMNS = [
     "Comment", "File", "Line", "Section", "Figure or table", "Commented on",
-    "Author", "Raised", "Status", "Replies", "Comment text",
+    "Author", "Raised", "Status", "Replies", "Comment text", "Place",
 ]
 REPLY_COLUMNS = ["Comment", "Reply", "Author", "Written", "Reply text"]
 CHANGE_COLUMNS = [
@@ -80,6 +80,7 @@ def build_rows(payload: dict[str, Any]) -> dict[str, list[list[Any]]]:
             "Resolved" if resolved else "Open",
             max(0, len(msgs) - 1),
             first.get("content") or "",
+            "Approximate" if c.get("stale") else "",
         ])
         for i, m in enumerate(msgs[1:], start=1):
             replies.append([

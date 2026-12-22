@@ -21,6 +21,8 @@ const state = {
     t1: { messages: [{ id: "m1", content: "Cite something here.", timestamp: 1700000000000, user_id: "u1", user: { first_name: "Ana", email: "ana@uni.edu" } }] },
     t2: { messages: [{ id: "m2", content: "How many participants?", timestamp: 1700000100000, user_id: "u2", user: { first_name: "Ben", email: "ben@uni.edu" } }] },
   },
+  history: [],                 // what /changes sends
+  blobs: {},                   // file contents by hash, as the history has them
   requests: [],
 };
 
@@ -52,9 +54,14 @@ function handler(req, res) {
   if (path.endsWith("/ranges")) {
     return json(200, state.docs.map((d, index) => ({ _id: d.id, ranges: {
       comments: [
-        ...(d.comments || []).map(({ thread, on }) => ({ op: { t: thread, p: d.text.indexOf(on), c: on } })),
+        ...(d.comments || []).map(({ thread, on }) => ({ op: { t: thread, p: on ? d.text.indexOf(on) : d.text.length, c: on } })),
         ...(index === 0 ? Array.from({ length: state.bulk }, (_, i) => ({ op: { t: `bulk${i}`, p: d.text.indexOf("fast"), c: "fast" } })) : []),
       ], changes: [] } })));
+  }
+  if (path.endsWith("/changes")) return json(200, { changes: state.history.slice(Number(url.searchParams.get("since"))), hasMore: false });
+  if ((m = path.match(/\/blob\/([^/]+)$/)) && m[1] in state.blobs) {
+    res.writeHead(200, { "content-type": "application/octet-stream" });
+    return res.end(state.blobs[m[1]]);
   }
   if (path.endsWith("/entities")) {
     return json(200, { project_id: PROJECT, entities: state.docs.map((d) => ({ path: `/${d.path}`, type: "doc" })) });

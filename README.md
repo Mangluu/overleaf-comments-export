@@ -194,6 +194,20 @@ If any included file cannot be read, figure numbers are left off rather than
 guessed, and the export says so. A missing number sends nobody anywhere. A
 wrong one sends them to the wrong figure.
 
+## Comments that all land on one line
+
+Overleaf attaches a comment to some text. If you paste a new version of your
+paper over the old one, or rewrite a section, that text is deleted and Overleaf
+moves the comment to the nearest spot left. After a paste over the whole paper
+that is the last line, for every comment in it.
+
+The project's history still knows what each comment was on, so the export looks
+there. If the words are still in the paper, the comment goes back to its real
+line. If they are gone, the export shows the original words, marks the line as
+approximate, and says at the top how many comments this happened to. It never
+guesses. Words that appear twice, with nothing to tell the two apart, are
+marked approximate too.
+
 ## Working through comments with an AI
 
 This is what the export is shaped for. Hand an assistant the folder and it can
@@ -498,6 +512,7 @@ There is a **Check my setup** button in the window that does the same thing.
 | Could not look up www.overleaf.com | This computer is offline, or a VPN is in the way. Nothing to do with your project. |
 | Overleaf refused the request | The session expired. Sign in again in your browser and re-run. |
 | Could not read Overleaf cookies | Use the browser extension, or the paste method above. This is the usual outcome on Windows with Chrome. |
+| ⚠ text deleted, line approximate | The text the comment was on is no longer in the paper. The original words are shown with it. See [Comments that all land on one line](#comments-that-all-land-on-one-line). |
 | The window cannot open | Python's Tk toolkit is missing. The message tells you what to install for your system. |
 
 Anything else, please [open an issue](https://github.com/Mangluu/overleaf-comments-export/issues/new/choose).

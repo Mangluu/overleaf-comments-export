@@ -142,6 +142,9 @@ def render_markdown(
     open_count = sum(1 for t in threads.values() if not t.resolved)
     resolved_count = sum(1 for t in threads.values() if t.resolved)
     stale_count = sum(1 for c in anchored if c.stale)
+    lost_count = sum(1 for c in anchored if c.place_lost)
+    found_count = sum(1 for c in anchored if c.text_deleted) - lost_count
+    moved_count = stale_count - lost_count
     file_count = len({c.pathname for c in anchored} | {ch.pathname for ch in changes})
 
     reviewer_counter: Counter[str] = Counter()
@@ -186,9 +189,22 @@ def render_markdown(
     out.append("")
     out.append(f"- **Threads:** {len(threads)} ({open_count} open, {resolved_count} resolved)")
     out.append(f"- **Tracked changes:** {len(changes)}")
-    if stale_count:
+    if lost_count:
         out.append(
-            f"- **Stale anchors:** {stale_count} "
+            f"- **⚠ Place lost:** {lost_count}. The text these comments were on has "
+            "been deleted or pasted over, so Overleaf moved them to the nearest spot "
+            "left, often the last line. Their line numbers are approximate. Where "
+            "Overleaf's history still has the original text, it is shown with the comment."
+        )
+    if found_count:
+        out.append(
+            f"- **Place found again:** {found_count}. Overleaf had lost the text these "
+            "comments were on. The project history still had it, and it is still in "
+            "the paper, so they are back on the right line."
+        )
+    if moved_count:
+        out.append(
+            f"- **Stale anchors:** {moved_count} "
             f"(quoted text moved or no longer matches the live doc — best-effort relocation applied)"
         )
     if reviewer_counter:
@@ -275,16 +291,21 @@ def render_markdown(
             # Pick the most informative context from any comment in the group
             # (they all anchor to the same line so the surrounding chars are
             # similar; we just need one rendition).
-            sample = group[0]
+            # One that has lost its place says nothing about this line.
+            sample = next((c for c in group if not c.place_lost), group[0])
             out.append(f"**Line {line_no}** — {len(group)} comment{'' if len(group) == 1 else 's'}")
             out.append("")
-            if mode == "detailed":
-                out.extend(_detailed_context(sample.context, sample.anchored_text))
-            else:
-                out.append(_inline_context(sample.context, sample.anchored_text))
-            out.append("")
+            if not sample.place_lost:
+                if mode == "detailed":
+                    out.extend(_detailed_context(sample.context, sample.anchored_text))
+                else:
+                    out.append(_inline_context(sample.context, sample.anchored_text))
+                out.append("")
             for c in group:
                 thread = threads.get(c.thread_id)
+                if c.place_lost and c.anchored_text:
+                    # Its own surroundings, from the history.
+                    out += [_inline_context(c.context, c.anchored_text), ""]
                 _emit_comment_compact(out, c, thread)
 
         if changes_in_file:
@@ -377,7 +398,12 @@ def render_response_letter(
                 locus = f"line {c.line_no}"
             else:
                 locus = f"`{c.pathname}` line {c.line_no}"
-            out.append(f"### {c.short_id} — § {where} ({locus})")
+            if c.place_lost:
+                # No line and no section, because neither is known any more.
+                name = "" if c.pathname.startswith("<unknown-") else f"`{c.pathname}` "
+                out.append(f"### {c.short_id} — {name}(text since rewritten)")
+            else:
+                out.append(f"### {c.short_id} — § {where} ({locus})")
             out.append("")
             quote = (c.anchored_text or "").strip().replace("\n", " ")
             if quote:
@@ -410,7 +436,7 @@ def render_response_letter(
     return "\n".join(out).rstrip() + "\n"
 
 
-def _status_badge(thread: Thread | None, stale: bool) -> str:
+def _status_badge(thread: Thread | None, c: AnchoredComment) -> str:
     bits = []
     if thread and thread.resolved:
         bits.append("resolved")
@@ -419,7 +445,10 @@ def _status_badge(thread: Thread | None, stale: bool) -> str:
     replies = max(0, len(thread.messages) - 1) if thread else 0
     if replies:
         bits.append(f"{replies} repl{'y' if replies == 1 else 'ies'}")
-    if stale:
+    if c.text_deleted:
+        bits.append("⚠ text deleted, line approximate" if c.stale
+                    else "place found again from the project history")
+    elif c.stale:
         bits.append("⚠ stale")
     return " · ".join(bits)
 
@@ -427,7 +456,7 @@ def _status_badge(thread: Thread | None, stale: bool) -> str:
 def _emit_comment_compact(out: list[str], c: AnchoredComment, thread: Thread | None) -> None:
     """One comment in compact form: header + quoted phrase + replies. No
     standalone source context (that's emitted once per (file, line) group)."""
-    status = _status_badge(thread, c.stale)
+    status = _status_badge(thread, c)
     quote = (c.anchored_text or "").strip().replace("\n", " ")
     if quote:
         if len(quote) > 80:
@@ -435,7 +464,7 @@ def _emit_comment_compact(out: list[str], c: AnchoredComment, thread: Thread | N
         head = f"**{c.short_id}** _{status}_ — “{quote}”"
     else:
         head = f"**{c.short_id}** _{status}_ — _(empty anchor)_"
-    if c.float_ref is not None:
+    if c.float_ref is not None and not c.place_lost:
         head += f" — in {c.float_ref.describe()}"
     out.append(head)
     if thread is None or not thread.messages:
@@ -544,7 +573,9 @@ def render_checklist(
         box = "x" if thread is not None and thread.resolved else " "
         quote, clipped = _clip_right(" ".join((c.anchored_text or "").split()), 48)
         quote = (quote + "…") if clipped else (quote or "(empty anchor)")
-        if c.float_ref is not None:
+        if c.place_lost:
+            where = "text since deleted"
+        elif c.float_ref is not None:
             where = c.float_ref.describe()
         else:
             # The deepest heading only, and bounded. A full path with a paper

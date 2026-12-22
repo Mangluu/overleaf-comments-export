@@ -10,7 +10,7 @@
   const SCHEMA_VERSION = "1.3";
   // Must equal manifest.json's version. A test holds the two together, because
   // this had been left at 1.6.0 while 1.7.0 shipped.
-  const TOOL_VERSION = "1.9.0-extension";
+  const TOOL_VERSION = "1.10.0-extension";
   const CONTEXT_BEFORE = 160;
   const CONTEXT_AFTER = 160;
 
@@ -230,14 +230,14 @@
     const offset = Math.max(0, Number(rawOffset) || 0);
     const anchor = String(anchoredText || "");
     if (!anchor) {
-      // A comment can be attached to a position rather than a span, and
-      // Overleaf sends those with no anchored text. Nothing has moved and
-      // there is nothing to check, so it is not stale. This fell through to
-      // the stale branch below: on one real paper it put "⚠ stale" on 120 of
-      // 134 comments, every one of them a false alarm, which buries the few
-      // that really have moved. Same rule as resolve_anchor in anchors.py.
+      // Overleaf only ever attaches a comment to some text, so none left means
+      // that text was deleted, and the comment was dropped wherever the
+      // deletion closed up. Paste a new version over the whole paper and that
+      // is the last line, for every comment in it. This once said "not stale",
+      // so a paper with all its comments piled on one line was exported without
+      // a word about it. Same rule as resolve_anchor in anchors.py.
       const bounded = Math.min(offset, Math.max(0, text.length - 1));
-      return { offset: bounded, ...offsetToLineColumn(lineStarts, bounded), stale: false };
+      return { offset: bounded, ...offsetToLineColumn(lineStarts, bounded), stale: true };
     }
     if (text.slice(offset, offset + anchor.length) === anchor) {
       return { offset, ...offsetToLineColumn(lineStarts, offset), stale: false };
@@ -259,6 +259,166 @@
     // contradicts the line and column right beside it, which are bounded.
     const bounded = Math.min(offset, Math.max(0, text.length - 1));
     return { offset: bounded, ...offsetToLineColumn(lineStarts, bounded), stale: true };
+  }
+
+
+  // ---- Comments whose text was deleted ------------------------------------
+  //
+  // Overleaf keeps such a comment but not its text or its place. The project's
+  // history still has both: the edit that added the comment says where it was,
+  // and replaying the edits before it says what the words were. Mirrors
+  // overleaf_comments_export/history.py.
+
+  const HISTORY_CONTEXT = 60;
+
+  // { threadId: { original, last } }, each { text, before, after }. original is
+  // what the reviewer selected. last is what is left of it in the history, or
+  // was just before it was deleted there. Look for that one first: the history
+  // often still has a comment on its words after the editor has lost them, 28
+  // of the 76 lost on one real paper.
+  //
+  // ponytail: a comment brought in with a restored version is stored beside the
+  // file (rangesHash), not as an edit, so it keeps only what came before the
+  // restore. Read that blob too if people report it.
+  async function recoverAnchors(changes, lostIds, readBlob) {
+    const wanted = new Set(lostIds);
+    const files = new Map();
+    const past = {};
+
+    // Text under a tracked deletion is still in the history, but not in the
+    // document anyone reads. hidden marks it, one character for each.
+    const visible = (file, from, to) => {
+      let out = "";
+      for (let i = Math.max(0, from); i < Math.min(to, file.text.length); i += 1) {
+        if (file.hidden[i] === " ") out += file.text[i];
+      }
+      return out;
+    };
+    const quote = (file, { start, end }) => ({
+      text: visible(file, start, end),
+      before: visible(file, start - HISTORY_CONTEXT, start),
+      after: visible(file, end, end + HISTORY_CONTEXT),
+    });
+    const alive = (file, { start, end }) => file.hidden.slice(start, end).includes(" ");
+    const marks = (tracking, length) => (tracking?.type === "delete" ? "x" : " ").repeat(length);
+
+    function applyEdit(file, operation) {
+      const old = { text: file.text, hidden: file.hidden };
+      const was = [...file.comments].map(([id, range]) => [id, { ...range }]);
+      const text = [];
+      const hidden = [];
+      let read = 0;                 // in the text before this edit
+      let at = 0;                   // in the text after it
+      for (const op of operation) {
+        const inserted = typeof op === "string" ? op : op.i;
+        if (typeof inserted === "string") {
+          const length = inserted.length;
+          text.push(inserted);
+          hidden.push(marks(op.tracking, length));
+          for (const [id, range] of file.comments) {
+            const joins = op.commentIds?.includes(id);
+            if (joins && (at < range.start || at > range.end)) Object.assign(range, { start: at, end: at + length });
+            else if (joins || (at > range.start && at < range.end)) range.end += length;
+            else if (at <= range.start) { range.start += length; range.end += length; }
+          }
+          at += length;
+        } else if (typeof op === "number" && op < 0) {
+          const closeUp = (x) => (x <= at ? x : Math.max(at, x + op));
+          for (const range of file.comments.values()) {
+            range.start = closeUp(range.start);
+            range.end = closeUp(range.end);
+          }
+          read -= op;
+        } else {
+          const length = typeof op === "number" ? op : op.r;
+          text.push(old.text.slice(read, read + length));
+          hidden.push(op.tracking ? marks(op.tracking, length) : old.hidden.slice(read, read + length));
+          read += length;
+          at += length;
+        }
+      }
+      // Every edit accounts for the whole file. If this one does not, the copy
+      // here is not the file it was made to, and nothing read from it is true.
+      if (read !== old.text.length) throw new Error("history does not match");
+      file.text = text.join("");
+      file.hidden = hidden.join("");
+      for (const [id, range] of was) {
+        if (alive(old, range) && !alive(file, file.comments.get(id))) past[id].last = quote(old, range);
+      }
+    }
+
+    // A file is only read once a wanted comment turns up in it.
+    async function catchUp(file) {
+      if (file.text === undefined) {
+        file.text = typeof file.raw.content === "string" ? file.raw.content : await readBlob(file.raw.hash);
+        file.hidden = " ".repeat(file.text.length);
+      }
+      for (const operation of file.queue.splice(0)) applyEdit(file, operation);
+    }
+    // Whatever is wrong with one file costs that file and no other.
+    async function attempt(path, work) {
+      try {
+        await work();
+      } catch {
+        files.delete(path);
+      }
+    }
+
+    for (const change of changes) {
+      for (const op of change?.operations || []) {
+        const file = files.get(op.pathname);
+        if (op.file) {
+          files.set(op.pathname, { raw: op.file, queue: [], comments: new Map() });
+        } else if (typeof op.newPathname === "string") {
+          files.delete(op.pathname);
+          if (op.newPathname && file) files.set(op.newPathname, file);
+        } else if (file && op.textOperation) {
+          file.queue.push(op.textOperation);
+        } else if (file && op.ranges?.length && wanted.has(op.commentId) && !past[op.commentId]) {
+          await attempt(op.pathname, async () => {
+            await catchUp(file);
+            const tail = op.ranges[op.ranges.length - 1];
+            const range = { start: op.ranges[0].pos, end: tail.pos + tail.length };
+            past[op.commentId] = { original: quote(file, range), last: null };
+            file.comments.set(op.commentId, range);
+          });
+        }
+      }
+    }
+    for (const [path, file] of [...files]) {
+      if (!file.comments.size) continue;
+      await attempt(path, async () => {
+        await catchUp(file);
+        for (const [id, range] of file.comments) if (alive(file, range)) past[id].last = quote(file, range);
+      });
+    }
+    return past;
+  }
+
+  // Where the words are in today's text, or null when that is not certain.
+  //
+  // Checked on a real paper against 69 comments whose place was known: 57
+  // found, none wrong, 12 left alone. A wrong line is worse than none, so
+  // words found twice need surroundings that clearly pick one of the two.
+  function findAgain(text, quote) {
+    const words = quote?.text || "";
+    if (!words.trim()) return null;
+    let best = null;
+    let bestScore = -1;
+    let secondScore = -1;
+    for (let at = text.indexOf(words); at !== -1; at = text.indexOf(words, at + 1)) {
+      const { before, after } = quote;
+      let score = 0;
+      for (let i = 1; i <= before.length && i <= at && before[before.length - i] === text[at - i]; i += 1) score += 1;
+      for (let i = 0; i < after.length && after[i] === text[at + words.length + i]; i += 1) score += 1;
+      if (score > bestScore) { secondScore = bestScore; bestScore = score; best = at; }
+      else if (score > secondScore) secondScore = score;
+    }
+    if (best === null) return null;
+    const sure = secondScore === -1
+      ? bestScore >= 20 || words.trim().length >= 40
+      : bestScore >= 80 && bestScore >= 2 * secondScore;
+    return sure ? { offset: best, text: words } : null;
   }
 
 
@@ -713,8 +873,8 @@
     if (!context) return anchoredText ? `> **▸${anchoredText}◂**` : "> _(anchor text unavailable)_";
     const before = context.before.length > 70 ? context.before.slice(-70).trimStart() : context.before;
     const after = context.after.length > 70 ? context.after.slice(0, 70).trimEnd() : context.after;
-    const lead = context.truncatedBefore || context.before.length > 70 ? "…" : "";
-    const tail = context.truncatedAfter || context.after.length > 70 ? "…" : "";
+    const lead = context.truncated_before || context.before.length > 70 ? "…" : "";
+    const tail = context.truncated_after || context.after.length > 70 ? "…" : "";
     return `> ${lead}${before}${before ? " " : ""}**▸${context.anchor || anchoredText || ""}◂**${after ? ` ${after}` : ""}${tail}`;
   }
 
@@ -773,6 +933,11 @@
       response: "**回复：**",
       changeMade: "**所作修改：**",
       changeTodo: "_待填写 — 说明修改内容和位置。_",
+      textDeleted: "⚠ 原文已删除，行号仅供参考",
+      foundAgain: "已从项目历史中找回位置",
+      rewritten: "原文已改写",
+      lostNote: "**⚠ 位置丢失：** {count}。这些评论所标注的原文已被删除或被粘贴的内容覆盖，因此 Overleaf 把它们移到了剩下的最近位置，往往是最后一行。它们的行号仅供参考。如果 Overleaf 的历史中仍有原文，会显示在评论旁。",
+      foundNote: "**已找回位置：** {count}。Overleaf 已丢失这些评论所标注的原文，但项目历史中仍有记录，并且论文中仍有这段文字，因此已放回正确的行。",
     },
     en: {
       title: "Overleaf comments — {title}",
@@ -802,6 +967,11 @@
       response: "**Response:**",
       changeMade: "**Change made:**",
       changeTodo: "_TODO — describe what changed and where._",
+      textDeleted: "⚠ text deleted, line approximate",
+      foundAgain: "place found again from the project history",
+      rewritten: "text since rewritten",
+      lostNote: "**⚠ Place lost:** {count}. The text these comments were on has been deleted or pasted over, so Overleaf moved them to the nearest spot left, often the last line. Their line numbers are approximate. Where Overleaf's history still has the original text, it is shown with the comment.",
+      foundNote: "**Place found again:** {count}. Overleaf had lost the text these comments were on. The project history still had it, and it is still in the paper, so they are back on the right line.",
     },
   };
 
@@ -842,8 +1012,12 @@
       `- ${reportText(payload, "changes", { count: summary.tracked_change_count })}`,
       `- ${reportText(payload, "files", { count: summary.file_count })}`,
       `- ${reportText(payload, "reviewers", { count: summary.reviewer_count })}`,
-      "",
     ];
+    const deleted = payload.comments.filter((comment) => comment.text_deleted);
+    const lostCount = deleted.filter((comment) => comment.stale).length;
+    if (lostCount) lines.push(`- ${reportText(payload, "lostNote", { count: lostCount })}`);
+    if (deleted.length > lostCount) lines.push(`- ${reportText(payload, "foundNote", { count: deleted.length - lostCount })}`);
+    lines.push("");
 
     const commentsByPath = new Map();
     for (const comment of payload.comments) {
@@ -869,7 +1043,9 @@
         const thread = payload.threads[comment.thread_id];
         const replies = thread?.reply_count || 0;
         const status = reportText(payload, thread?.resolved ? "resolved" : "open");
-        const stale = comment.stale ? " · ⚠ stale" : "";
+        const stale = comment.text_deleted
+          ? ` · ${reportText(payload, comment.stale ? "textDeleted" : "foundAgain")}`
+          : comment.stale ? " · ⚠ stale" : "";
         const quote = normalizeWhitespace(comment.anchored_text);
         const replyLabel = payload.report_language === "zh"
           ? reportText(payload, "reply", { count: replies })
@@ -961,7 +1137,7 @@ relevant:
 - \`files\` - list of \`{ pathname, doc_id, comment_count, change_count,
   comment_short_ids, change_short_ids }\`
 - \`comments\` - list of \`{ short_id, thread_id, doc_id, pathname, line, col,
-  offset, nearest_heading, anchored_text, stale, context }\`. To get the
+  offset, nearest_heading, anchored_text, stale, text_deleted, context }\`. To get the
   discussion, look up \`threads[thread_id]\`.
 - \`tracked_changes\` - list of \`{ short_id, id, doc_id, pathname, kind
   (insertion|deletion), content, line, col, offset, nearest_heading, user,
@@ -982,6 +1158,12 @@ with \`truncated_before\`/\`truncated_after\` flags.
   a question, answer it; if it is a request, attempt the change.
 - Stale comments (\`stale: true\`) may not point to the current location in the
   doc. Use \`anchored_text\` and \`nearest_heading\` to find the right spot.
+- \`text_deleted: true\` means the text the comment was on was deleted or pasted
+  over, so Overleaf no longer has it. With \`stale: false\` the place was found
+  again from the project's history and can be trusted. With \`stale: true\` the
+  line, section and offset are only where Overleaf left the comment, so ignore
+  them. \`anchored_text\` and \`context\` then hold the original wording when the
+  history still had it. Look for the passage that replaced it.
 - Tracked changes (\`T001\`-prefixed) are not comment threads; they are
   insertions and deletions someone made with Track Changes enabled. Treat them
   as suggested edits to accept, reject, or modify.
@@ -1009,7 +1191,10 @@ Project ID for reference: \`${payload.project.id}\`.
       const thread = payload.threads[comment.thread_id];
       const rootMessage = thread?.messages?.[0];
       lines.push(
-        `## ${comment.short_id} — ${comment.pathname}:${comment.line}`,
+        // No line for a comment that has lost its place. This goes to an editor.
+        comment.text_deleted && comment.stale
+          ? `## ${comment.short_id} — ${comment.pathname} (${reportText(payload, "rewritten")})`
+          : `## ${comment.short_id} — ${comment.pathname}:${comment.line}`,
         "",
         `${reportText(payload, "referringTo")} “${normalizeWhitespace(comment.anchored_text)}”`,
         "",
@@ -1087,7 +1272,7 @@ Project ID for reference: \`${payload.project.id}\`.
 
   const COMMENT_COLUMNS = [
     "Comment", "File", "Line", "Section", "Figure or table", "Commented on",
-    "Author", "Raised", "Status", "Replies", "Comment text",
+    "Author", "Raised", "Status", "Replies", "Comment text", "Place",
   ];
   const REPLY_COLUMNS = ["Comment", "Reply", "Author", "Written", "Reply text"];
   const CHANGE_COLUMNS = [
@@ -1143,6 +1328,7 @@ Project ID for reference: \`${payload.project.id}\`.
         resolved ? "Resolved" : "Open",
         Math.max(0, msgs.length - 1),
         first.content || "",
+        c.stale ? "Approximate" : "",
       ]);
       msgs.slice(1).forEach((m, i) => {
         replies.push([
@@ -1500,6 +1686,7 @@ Project ID for reference: \`${payload.project.id}\`.
     includeResolved = true,
     includeChanges = true,
     reviewer = "",
+    recovered = {},                 // from recoverAnchors
   }) {
     const allThreads = parseThreads(rawThreads, resolvedIds);
     const userMap = buildUserMap(rawThreads);
@@ -1518,8 +1705,27 @@ Project ID for reference: \`${payload.project.id}\`.
         const operation = rawComment?.op || {};
         const threadId = operation.t || rawComment?.t;
         if (!threadId) continue;
-        const anchoredText = String(operation.c || "");
-        const resolved = resolveAnchor(text, lineStarts, Number(operation.p) || 0, anchoredText);
+        let anchoredText = String(operation.c || "");
+        const textDeleted = !anchoredText;
+        const past = textDeleted ? recovered[threadId] : null;
+        const again = findAgain(text, past?.last) || findAgain(text, past?.original);
+        if (again) anchoredText = again.text;
+        const resolved = resolveAnchor(text, lineStarts, again ? again.offset : Number(operation.p) || 0, anchoredText);
+        let context = extractContext(text, resolved.offset, anchoredText, resolved.line);
+        if (past && !again) {
+          // Its words and what was around them, as they were. What surrounds
+          // it now is only wherever Overleaf dropped it.
+          const { original } = past;
+          anchoredText = original.text;
+          context = {
+            line: resolved.line,
+            before: normalizeWhitespace(original.before),
+            anchor: normalizeWhitespace(original.text),
+            after: normalizeWhitespace(original.after),
+            truncatedBefore: original.before.length === HISTORY_CONTEXT,
+            truncatedAfter: original.after.length === HISTORY_CONTEXT,
+          };
+        }
         anchored.push({
           shortId: "",
           threadId: String(threadId),
@@ -1532,7 +1738,8 @@ Project ID for reference: \`${payload.project.id}\`.
           nearestHeading: nearestHeading(headings, resolved.line),
           enclosingFloat: enclosingFloat(findFloats(text, lineStarts), resolved.offset),
           stale: resolved.stale,
-          context: extractContext(text, resolved.offset, anchoredText, resolved.line),
+          textDeleted,
+          context,
         });
         referencedThreadIds.add(String(threadId));
       }
@@ -1666,6 +1873,7 @@ Project ID for reference: \`${payload.project.id}\`.
           : null,
         anchored_text: comment.anchoredText,
         stale: comment.stale,
+        text_deleted: comment.textDeleted,
         created_at: messages[0]?.timestamp || null,
         last_activity_at: messages.at(-1)?.timestamp || null,
         reply_count: visibleThreads[comment.threadId]?.reply_count || 0,
@@ -1770,6 +1978,8 @@ Project ID for reference: \`${payload.project.id}\`.
     renderAgentsBrief,
     renderResponseLetter,
     resolveAnchor,
+    recoverAnchors,
+    findAgain,
     toMilliseconds,
     fileNameFromDisposition,
     placeDocs,
